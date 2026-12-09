@@ -30,7 +30,7 @@ inline std::vector<ScoreAtom> scoreAtoms(const std::string& dataDir) {
     // 🔴 THE CHAIN FROM THE BATCH, NOT THE PDB's ONE CHARACTER: past 62 chains (26 before) the PDB
     // wraps, and two chains sharing a letter were scored - and written to the mmCIF - as one
     out = pdbAtoms(tf, nullptr);
-    const int* asym = M.i("batch.asymId"); int dense = (int)M.meta("batch.dense");
+    const int* asym = M.i(M.has("batch.outputAsymId") ? "batch.outputAsymId" : "batch.asymId"); int dense = (int)M.meta("batch.dense");
     for (auto& a : out) {
       int token = a.slot / dense;
       a.chain = chainLabel(asym[token]);

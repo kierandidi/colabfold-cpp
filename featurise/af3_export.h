@@ -427,6 +427,15 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       E.t(q + ".pseudoBetaMask2d", g.pseudoBetaMask2d);
       E.t(q + ".unitVector", g.unitVector);
       E.t(q + ".backboneMask2d", g.backboneMask2d);
+      if (D.chaiTemplates) {
+        // Chai's aggregation mask is template coverage, not pseudo-beta presence:
+        // a backbone-only residue still contributes its frame and residue features.
+        const auto coverage = coverageOf(slots[p.slot].slot, tokens);
+        std::vector<float> mask(pairs);
+        for (int i = 0; i < tokens; ++i) for (int j = 0; j < tokens; ++j)
+          mask[(size_t)i * tokens + j] = coverage[i] * coverage[j] * slots[p.slot].mask[(size_t)i * tokens + j];
+        E.t(q + ".coverageMask2d", mask);
+      }
     }
   }
   E.m("template.passes", (double)passes.size());
@@ -485,7 +494,7 @@ inline ResidueNumbering readResidueNumbering(const Args& args) {
 inline std::vector<int> numberedResidues(const Batch& batch, const ResidueNumbers& byAsym) {
   auto numbers = batch.residueIndex;
   for (int t = 0; t < batch.tokens; ++t) {
-    auto it = byAsym.find(batch.asymId[t]);
+    auto it = byAsym.find(batch.outputAsymId.empty() ? batch.asymId[t] : batch.outputAsymId[t]);
     if (it != byAsym.end()) numbers[t] = it->second.at(batch.residueIndex[t] - 1);
   }
   return numbers;
@@ -935,6 +944,7 @@ inline Af3Export exportAf3(const Args& args) {
   const auto sequencePositions = batch.residueIndex;
   batch.residueIndex = numberedResidues(batch, numbering.model);
   addBatch(E, batch, !D.chaiTokenEmbedding);
+  E.i("batch.outputAsymId", batch.outputAsymId);
   if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch);
   E.i("batch.contactClasses", af3ContactClasses(batch));
   if (D.structuralTokens) addStructural(E, batch);
@@ -946,6 +956,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::vector<std::string> chains = splitOn(sequence, ':');
   addTemplates(out, args, batch, D, chains, jobTemplates, haveJob ? &request : nullptr, found);
   // (the job's declared bonds as LINK records, as export-model.mjs passes them to toPdb)
+  batch.asymId = batch.outputAsymId;
   applyOutputResidueNumbering(batch, request, numbering.output);
   try { out.pdb = pdbTemplateText(batch, haveJob ? &request.bonds : nullptr); }
   catch (const std::exception& e) { out.said.push_back(std::string("no PDB template (") + e.what() + "); the native writer will name residues itself"); }
