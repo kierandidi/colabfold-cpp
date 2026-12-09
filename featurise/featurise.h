@@ -760,11 +760,15 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
     else if (o.declaredAtomizedBackboneBonds && linearPolymerBackbone(f, t) &&
              (isAtomizedPolymerEnd(f) || isAtomizedPolymerEnd(t))) added = false;
+    // Both atomized polymer endpoints are atom tokens: retain their explicit
+    // reaction anchor with its existing symmetric, typed feature semantics.
+    else if (o.declaredAtomizedBackboneBonds && isAtomizedPolymerEnd(f) &&
+             isAtomizedPolymerEnd(t)) added = true;
     // Explicit side-chain/ring/inter-chain crosslinks are input constraints,
     // including disulfides between adjacent residues. Keep ordinary backbone
     // rules below unchanged. Chai already carries these in its dedicated matrix.
-    // AF3 removes polymer-polymer crosslinks before creating model bond features;
-    // its directed atomized-backbone rule above remains separate.
+    // AF3 excludes crosslinks involving canonical polymer tokens; its atomized
+    // endpoint and directed atomized-backbone rules above remain separate.
     else if (!o.declaredBondFeature && !o.declaredAtomizedBackboneBonds && !linearPolymerBackbone(f, t)) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;

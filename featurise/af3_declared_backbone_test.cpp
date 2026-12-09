@@ -96,6 +96,21 @@ int main() {
       assert(edge(otherModel, 0, 1) == 1 && edge(otherModel, 1, 0) == 1);
     }
   }
+  // A reaction anchor between two atomized polymer residues remains an
+  // explicit symmetric link. One atomized endpoint alone does not opt in.
+  for (bool bothAtomized : {false, true}) {
+    FeaturiseOptions link; link.declaredAtomizedBackboneBonds = true;
+    link.modifications = {{0, 1, modified("L:1")}};
+    if (bothAtomized) link.modifications.push_back({1, 1, modified("L:2")});
+    link.bonds = {{{0, 1, true, "C"}, {1, 1, true, "N"}}};
+    auto atoms = featuriseProtein("X:X", link);
+    assert(edge(atoms, 1, 2) == (bothAtomized ? 1 : 0));
+    assert(edge(atoms, 2, 1) == (bothAtomized ? 1 : 0));
+    if (bothAtomized) {
+      assert(atoms.bondOrderMatrix[1 * atoms.tokens + 2] == 5);
+      assert(atoms.bondOrderMatrix[2 * atoms.tokens + 1] == 5);
+    }
+  }
   FeaturiseOptions single;
   single.duplicateQueryRow = false;
   auto one = featuriseProtein("AA", single);
