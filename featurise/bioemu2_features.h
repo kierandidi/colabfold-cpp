@@ -1,6 +1,7 @@
 // shared/bioemu2/featurise.js, natively: BioEmu2's own feature dict from an AlphaFold 3 job, byte for byte the
 // JavaScript's (tools/check-native-bioemu2.mjs holds the two together). Every convention is documented there; this
-// file only transcribes. Doubles where the JavaScript computes in doubles, a float rounding where it stores into a
+// file follows those numeric conventions, while preserving independent heteromer MSA rows instead of the
+// historical minimum-depth positional zip. Doubles where the JavaScript computes in doubles, a float rounding where it stores into a
 // Float32Array, and jsmath's V8 atan where it calls Math.atan.
 #pragma once
 #include <algorithm>
@@ -466,11 +467,14 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
     int maxUnpaired = INT32_MIN;
     for (int c : protein) maxUnpaired = std::max(maxUnpaired, (int)msas[c].size() - offset);
     for (int k = 0; k < maxUnpaired; ++k) {
-      std::vector<int> p(nChains);
-      for (int c = 0; c < nChains; ++c) p[c] = isProtein(c) && offset + k < (int)msas[c].size() ? offset + k : -1;
-      pairing.push_back(p);
-      isPaired.push_back(all(0));
-      if ((int)pairing.size() >= maxSeqs) break;
+      for (int chain : protein) {
+        if ((int)pairing.size() >= maxSeqs) break;
+        if (offset + k >= (int)msas[chain].size()) continue;
+        auto p = all(-1);
+        p[chain] = offset + k;
+        pairing.push_back(p);
+        isPaired.push_back(all(0));
+      }
     }
   } else {
     for (int i : protein) {
@@ -479,6 +483,24 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
       msas[i] = encodeRows(rows);
     }
     bool homomeric = distinct.size() == 1 && protein.size() > 1;
+    if (heteromeric) {
+      // Independent alignments are not positionally paired. Preserve their
+      // rows with gaps on other chains, including query-only partner chains.
+      pairing.push_back(all(0));
+      isPaired.push_back(all(1));
+      int maxRows = 0;
+      for (int c : protein) maxRows = std::max(maxRows, (int)msas[c].size());
+      for (int k = 1; k < maxRows; ++k) {
+        for (int chain : protein) {
+          if ((int)pairing.size() >= maxSeqs) break;
+          if (k >= (int)msas[chain].size()) continue;
+          auto p = all(-1);
+          p[chain] = k;
+          pairing.push_back(p);
+          isPaired.push_back(all(0));
+        }
+      }
+    } else {
     int nSeqs = 1;
     if (!protein.empty()) { nSeqs = INT32_MAX; for (int c : protein) nSeqs = std::min(nSeqs, (int)msas[c].size()); }
     nSeqs = std::min(nSeqs, maxSeqs);
@@ -488,6 +510,7 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
       std::vector<int> p(nChains);
       for (int c = 0; c < nChains; ++c) p[c] = isProtein(c) ? k : (k == 0 ? 0 : -1);
       pairing.push_back(p);
+    }
     }
   }
   for (int c = 0; c < nChains; ++c) {
