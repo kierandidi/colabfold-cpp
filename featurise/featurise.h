@@ -56,6 +56,7 @@ struct FeaturiseOptions {
   bool modifiedLeavingAtEnds = false;             // openbind0: a modified residue's CCD leaving atoms at the chain ends too
   bool modifiedNucleotideKeepsOp3 = false;        // intellifold2, chai1: a modified nucleotide keeps its OP3 mid-chain
   bool modifiedProteinLetter = false;             // intellifold2: a modified residue's restype its CCD one-letter code (protein table)
+  bool ccdRestype = false;                        // Protenix/OpenDDE: CCD type and one-letter identity, independent of MSA query
   bool unresolvedLeavingAtoms = false;            // chai1: a ligand's leaving group at a declared bond a token it does not place
   bool ligandMsaUnk = false;                      // boltz2: a ligand token's MSA query row the protein UNK, not the gap
   bool proteinOnlyMsa = false, zeroDeletions = false, profileOverAllRows = false;   // boltz2 (rf3: the first): featurise.js
@@ -205,6 +206,17 @@ inline int proteinLetterAatype(const std::string& letter) {
   static const std::string letters = "ARNDCQEGHILKMFPSTWYV";
   size_t at = letter.size() == 1 ? letters.find(letter[0]) : std::string::npos;
   return at == std::string::npos ? 20 : (int)at;
+}
+// Protenix add_cano_seq_resname: the component's own CCD type and one-letter
+// code, not its typed parent sequence (PCA is Q despite its GLU parent).
+inline int ccdRestype(const Component& c) {
+  if (c.ccdType.find("PEPTIDE") != std::string::npos && c.ccdType != "PEPTIDE-LIKE")
+    return proteinLetterAatype(c.oneLetter);
+  std::string kind = c.ccdType.find("DNA") != std::string::npos ? "dna"
+                   : c.ccdType.find("RNA") != std::string::npos ? "rna" : "";
+  if (kind.empty()) return UNK_AATYPE;
+  int a = c.oneLetter.size() == 1 ? nucleicAatypeFor(kind, c.oneLetter[0]) : -1;
+  return a < 0 ? 30 : a;
 }
 inline Component withoutAtoms(const Component& l, const std::set<int>& drop) {
   if (drop.empty()) return l;
@@ -569,6 +581,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (size_t atom = 0; atom < M.atoms.size(); ++atom) {
       const CompAtom& s = M.atoms[atom];
       setToken(token, M.standard ? parentAatype(R.kind, R.code)
+                      : o.ccdRestype ? ccdRestype(M)
                       : o.modifiedProteinLetter ? proteinLetterAatype(M.oneLetter)
                       : o.atomizedUnknownRestype == 2 || o.atomizedUnknownRestype == 4 || ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3) && R.kind == "protein") ? UNK_AATYPE
                       : o.atomizedUnknownRestype == 3 ? 30 : parentAatype(R.kind, R.code),
@@ -998,7 +1011,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
   std::vector<int> queryRow = b.aatype;
-  if ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3 || o.atomizedUnknownRestype == 4) && !o.atomizedUnknownMsa)
+  if (o.ccdRestype || ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3 || o.atomizedUnknownRestype == 4) && !o.atomizedUnknownMsa))
     for (auto& span : b.modifiedSpans) {
       // (genuine Boltz-2's one-token residue reads the protein unknown in the query row: featurise.js)
       int parent = span.oneToken ? UNK_AATYPE : parentAatype(residues[span.residue].kind, residues[span.residue].code);

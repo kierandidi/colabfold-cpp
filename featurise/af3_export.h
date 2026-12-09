@@ -525,6 +525,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::string familyName = args.option("family");
   if (familyName.empty()) throw std::runtime_error("--family=<model> names the dialect (a native export reads no manifest)");
   const FamilyFlags& D = familyFor(familyName);
+  const std::string familyIs = D.base.empty() ? D.name : D.base;
 
   std::string sequence = args.option("sequence");
   bool haveJob = !args.option("job").empty();
@@ -788,6 +789,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.declaredBondLeavingAtoms = D.declaredBondLeavingAtoms; o.keepLigandLeavingAtoms = D.keepLigandLeavingAtoms;
   o.dnaGapMsa = D.dnaGapMsa; o.modifiedLeavingAtEnds = D.modifiedLeavingAtEnds;
   o.modifiedNucleotideKeepsOp3 = D.modifiedNucleotideKeepsOp3; o.modifiedProteinLetter = D.modifiedProteinLetter;
+  o.ccdRestype = familyIs == "protenix2" || familyIs == "mol1" || familyIs == "opendde";
   o.unresolvedLeavingAtoms = D.unresolvedLeavingAtoms; o.ligandMsaUnk = D.ligandMsaUnk;
   o.atomizeLigandBonded = D.atomizeLigandBonded; o.declaredBondCharge = D.declaredBondCharge;
   o.proteinOnlyMsa = D.proteinOnlyMsa; o.zeroDeletions = D.zeroDeletions; o.profileOverAllRows = D.profileOverAllRows;
@@ -805,7 +807,6 @@ inline Af3Export exportAf3(const Args& args) {
   // one, its own profile, single-sequence context and row deduplication (chai_msa.h)
   // Boltz-2 (and IntelliFold-2, its fork): their own MSA rows - and Boltz-2's per-cell msa_paired - as genuine Boltz-2 and
   // IntelliFold build them (boltz_pool.h)
-  const std::string familyIs = D.base.empty() ? D.name : D.base;   // (a variant's MSA is its family's - variants.h)
   const bool if2Msa = familyIs == "intellifold2";
   if ((familyIs == "boltz2" || if2Msa) && alignment.present) {
     auto seqs = splitOn(sequence, ':');
