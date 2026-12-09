@@ -687,17 +687,22 @@ inline Af3Export exportAf3(const Args& args) {
   }
 
   // af3BatchFromA3m: the rows (AF3's whole pool: the trunk draws a pass's own - msa_draw.h), then featuriseProtein with
+  // AF3 pairs only when more than one distinct protein sequence is present,
+  // including the empty-alignment fallback below.
+  std::set<std::string> proteinSeqs;
+  { auto seqs = splitOn(sequence, ':');
+    for (size_t c = 0; c < seqs.size(); ++c)
+      if ((c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein") proteinSeqs.insert(seqs[c]);
+  }
   // the dialect's conventions
   if (alignment.present) {
     // each column's chain: the chains the alignment spans (every polymer chain where the columns name their kinds, the
     // protein chains otherwise) - batch.js; and AF3's pairing rule, more than one unique protein sequence
     std::vector<int> chainOfColumn;
     std::string msaQuery;
-    std::set<std::string> proteinSeqs;
     { auto seqs = splitOn(sequence, ':');
       for (size_t c = 0; c < seqs.size(); ++c) {
         const bool protein = (c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein";
-        if (protein) proteinSeqs.insert(seqs[c]);
         if (!msaColumnKinds.empty() || protein) {
           chainOfColumn.insert(chainOfColumn.end(), seqs[c].size(), (int)c);
           msaQuery += seqs[c];
@@ -762,8 +767,8 @@ inline Af3Export exportAf3(const Args& args) {
   o.atomizedUnknownMsa = D.atomizedUnknownMsa; o.atomizedBackboneBonds = D.atomizedBackboneBonds;
   o.modifiedAsOneToken = D.modifiedAsOneToken;
   o.terminalAtoms = D.dropTerminalAtoms == 1 ? 1 : D.dropTerminalAtoms == 2 ? 2 : 0;
-  // AF3's empty/query-only alignment contains one query, not two copies.
-  o.duplicateQueryRow = D.dedupeSelfMsa == 0 && !af3Input; o.queryOnce = D.dedupeSelfMsa == 1;
+  // AF3 retains both polymer query rows without pairing; ligand-only is all gaps.
+  o.duplicateQueryRow = D.dedupeSelfMsa == 0 && (!af3Input || (!sequence.empty() && proteinSeqs.size() <= 1)); o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
   for (auto& k : msaColumnKinds) if (k != "protein") o.msaCoversNucleic = true;
   Batch batch = featuriseProtein(sequence, o);

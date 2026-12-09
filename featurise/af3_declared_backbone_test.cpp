@@ -82,6 +82,20 @@ int main() {
     standard.bonds = {{{0,1,true,"C"},{0,2,true,"N"}}};
     assert(edge(featuriseProtein("XA", standard), 1, 2) == 0);
   }
+  // The official AF3 pipeline removes polymer-polymer bonds, including the
+  // kitchen-sink CA--CA link and disulfides. Other model policies keep them.
+  for (const auto& atom : {"CA", "SG"}) {
+    for (bool acrossChains : {false, true}) {
+      FeaturiseOptions link; link.declaredAtomizedBackboneBonds = true;
+      link.bonds = {{{0, 1, true, atom}, {acrossChains ? 1 : 0, acrossChains ? 1 : 2, true, atom}}};
+      const std::string sequence = acrossChains ? "C:C" : "CC";
+      auto af3 = featuriseProtein(sequence, link);
+      assert(edge(af3, 0, 1) == 0 && edge(af3, 1, 0) == 0);
+      link.declaredAtomizedBackboneBonds = false;
+      auto otherModel = featuriseProtein(sequence, link);
+      assert(edge(otherModel, 0, 1) == 1 && edge(otherModel, 1, 0) == 1);
+    }
+  }
   FeaturiseOptions single;
   single.duplicateQueryRow = false;
   auto one = featuriseProtein("AA", single);

@@ -763,7 +763,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     // Explicit side-chain/ring/inter-chain crosslinks are input constraints,
     // including disulfides between adjacent residues. Keep ordinary backbone
     // rules below unchanged. Chai already carries these in its dedicated matrix.
-    else if (!o.declaredBondFeature && !linearPolymerBackbone(f, t)) added = true;
+    // AF3 removes polymer-polymer crosslinks before creating model bond features;
+    // its directed atomized-backbone rule above remains separate.
+    else if (!o.declaredBondFeature && !o.declaredAtomizedBackboneBonds && !linearPolymerBackbone(f, t)) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)
