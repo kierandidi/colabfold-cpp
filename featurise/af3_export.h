@@ -221,7 +221,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       if (auto one = buildPart(p, (int)k)) parts.push_back(*one);
     }
     if (parts.empty()) continue;   // (every part dropped by the model's template policy)
-    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts, D.chaiTemplates);
+    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts);
     bool spanChains = parts.size() > 1 && !packed && !args.has("no-span-chains");
     std::vector<float> coverage = coverageOf(slot, tokens);
     slots.push_back({slot, multichainMaskFor(batch.asymId, tokens, &coverage, spanChains)});
@@ -296,7 +296,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     std::vector<TemplateSlot> parts;
     for (auto& p : extra[k]) if (auto one = buildPart(p, (int)k)) parts.push_back(*one);
     if (parts.empty()) continue;
-    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts, D.chaiTemplates);
+    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts);
     std::vector<float> coverage = coverageOf(slot, tokens);
     slots.push_back({slot, multichainMaskFor(batch.asymId, tokens, &coverage, false)});
   }
@@ -438,9 +438,9 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       E.t(q + ".unitVector", g.unitVector);
       E.t(q + ".backboneMask2d", g.backboneMask2d);
       if (D.chaiTemplates) {
-        // Chai's trunk mask is outer(non-GAP), including cross-chain pairs.
+        // Chai's trunk mask is outer(any-atom coverage), including cross-chain pairs.
         // Same-chain masks remain on the geometry features above.
-        const auto coverage = coverageOf(slots[p.slot].slot, tokens, true);
+        const auto coverage = coverageOf(slots[p.slot].slot, tokens);
         std::vector<float> mask(pairs);
         for (int i = 0; i < tokens; ++i) for (int j = 0; j < tokens; ++j)
           mask[(size_t)i * tokens + j] = coverage[i] * coverage[j];
@@ -454,7 +454,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   // trunk at a quarter of native's amplitude (export-model.mjs)
   int nonnull = 0;
   if (D.chaiTemplates) for (const auto& sm : slots)
-    nonnull += std::any_of(sm.slot.aatype.begin(), sm.slot.aatype.end(), [](int a) { return a != GAP_AATYPE; });
+    nonnull += std::any_of(sm.slot.atomMask.begin(), sm.slot.atomMask.end(), [](float a) { return a > 0; });
   E.m("template.templates", D.chaiTemplates ? std::max(1, nonnull)
       : D.templateVisibilityByCoverage ? std::max(1, std::min(N_TEMPLATES, (int)slots.size())) : N_TEMPLATES);
   E.m("template.featureWidth", width);

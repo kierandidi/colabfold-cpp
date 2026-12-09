@@ -564,7 +564,7 @@ inline Built buildTemplate(const BuildOptions& o) {
 }
 
 // mergeTemplateSlots: several chains' dense slots as one, each token from the one part that covers it
-inline TemplateSlot mergeTemplateSlots(const std::vector<TemplateSlot>& slots, bool alignedCoverage = false) {
+inline TemplateSlot mergeTemplateSlots(const std::vector<TemplateSlot>& slots) {
   if (slots.empty()) throw std::runtime_error("no template slots to merge");
   if (slots.size() == 1) return slots[0];
   int tokens = (int)slots[0].aatype.size();
@@ -579,7 +579,7 @@ inline TemplateSlot mergeTemplateSlots(const std::vector<TemplateSlot>& slots, b
     for (int t = 0; t < tokens; ++t) {
       bool any = false;
       for (int k = 0; k < NUM_DENSE; ++k) if (s.atomMask[(size_t)t * NUM_DENSE + k] > 0) { any = true; break; }
-      if (alignedCoverage ? s.aatype[t] == GAP_AATYPE : !any) continue;
+      if (!any) continue;
       if (taken[t]) throw std::runtime_error("two template slots both cover token " + std::to_string(t));
       taken[t] = 1;
       m.aatype[t] = s.aatype[t];
@@ -636,12 +636,8 @@ inline std::vector<float> multichainMaskFor(const std::vector<int>& asymId, int 
     }
   return mask;
 }
-inline std::vector<float> coverageOf(const TemplateSlot& t, int tokens, bool alignedCoverage = false) {
+inline std::vector<float> coverageOf(const TemplateSlot& t, int tokens) {
   std::vector<float> c(tokens, 0);
-  if (alignedCoverage) {
-    for (int token = 0; token < tokens; ++token) c[token] = t.aatype[token] != GAP_AATYPE;
-    return c;
-  }
   for (int token = 0; token < tokens; ++token)
     for (int k = 0; k < t.slots; ++k) if (t.atomMask[(size_t)token * t.slots + k] > 0) { c[token] = 1; break; }
   return c;
