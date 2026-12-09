@@ -175,6 +175,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     o.tokens = tokens;
     o.tokenOf = &tokenOf;
     o.mapping = p.hasMapping ? &p.mapping : nullptr;
+    if (D.rosettafold3TemplateFeatures) o.atomizedCenters = &batch.modifiedSpans;
     o.policy.modified = D.templateModified; o.policy.altlocFirst = D.templateAltlocFirst;
     o.policy.seqres = D.name == "alphafold3";   // (AF3 reads a template chain's whole sequence: an unresolved residue keeps its restype)
     Built b = buildTemplate(o);
@@ -182,8 +183,8 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       out.said.push_back("template " + std::to_string(k) + ": " + p.label + " dropped (this model reads no hit with a modified residue)");
       return std::optional<TemplateSlot>();
     }
-    // An atomised residue has several tokens, all sharing its sequence-level template.
-    for (int t = 0; t < tokens; ++t) {
+    // RF3 already uses each atom's center; other models share the residue template.
+    if (!D.rosettafold3TemplateFeatures) for (int t = 0; t < tokens; ++t) {
       int r = batch.residueOfToken[t];
       if (r < 0 || tokenOfResidue[r] == t) continue;
       int first = tokenOfResidue[r], n = b.slot.slots;

@@ -481,6 +481,7 @@ struct BuildOptions {
   int tokens = 0, offset = 0;
   const std::function<int(int)>* tokenOf = nullptr;
   const std::vector<std::pair<int, int>>* mapping = nullptr;
+  const std::vector<ModifiedSpan>* atomizedCenters = nullptr;  // RF3: each atomized token is its own center
   bool atom37 = false;
   TemplatePolicy policy;
 };
@@ -534,6 +535,28 @@ inline Built buildTemplate(const BuildOptions& o) {
   Built b;
   b.slot = buildSlot(s, o.tokens, map, o.offset, o.tokenOf, o.atom37, o.policy);
   if (b.slot.covered == 0) throw std::runtime_error("that template covers none of the chain");
+  if (o.atomizedCenters) for (const auto& [q, ti] : map.e) {
+    int first = o.tokenOf ? (*o.tokenOf)(q) : q + o.offset;
+    if (first < 0 || first >= o.tokens || ti < 0 || ti >= (int)s.residues.size()) continue;
+    for (const auto& span : *o.atomizedCenters) {
+      if (span.from != first || span.oneToken) continue;
+      const auto& residue = s.residues[ti];
+      int restype = b.slot.aatype[first];
+      int center = restype >= 0 && restype < 20 ? 1 : 0;  // RF3's existing dense center slot
+      for (int a = 0; a < span.count; ++a) {
+        int token = first + a;
+        b.slot.aatype[token] = restype;
+        std::fill_n(b.slot.atomMask.begin() + token * NUM_DENSE, NUM_DENSE, 0);
+        std::fill_n(b.slot.atomPositions.begin() + token * NUM_DENSE * 3, NUM_DENSE * 3, 0);
+        const auto* position = residue.atom(span.atoms[a].name);
+        // The shared reader normalizes MSE's SE to SD; retain its actual coordinate.
+        if (!position && residue.resName == "MSE" && span.atoms[a].name == "SE") position = residue.atom("SD");
+        if (!position) continue;  // a partial template must not condition missing atoms
+        b.slot.atomMask[token * NUM_DENSE + center] = 1;
+        for (int x = 0; x < 3; ++x) b.slot.atomPositions[(token * NUM_DENSE + center) * 3 + x] = (float)(*position)[x];
+      }
+    }
+  }
   b.residues = b.slot.covered;
   b.of = !o.query.empty() ? (int)o.query.size() : (int)s.residues.size();
   b.chain = s.chain;
