@@ -1112,7 +1112,15 @@ inline Af3Export exportAf3(const Args& args) {
   if (!args.option("contacts").empty()) {
     if (dialectRow(familyName).name != "helico")
       throw std::runtime_error("--contacts is Helico's contact map (--model=helico); " + familyName + " reads none");
-    out.said.push_back(helicoContactState(batch, args.option("contacts"), readFile(args.option("contacts")), args.option("contacts-top")));
+    if (args.option("contacts") == "mfold") {      // (predicted here, by cf-mfold: helico_contacts.h predictedContacts)
+      std::string from;
+      const std::string text = predictedContacts(batch, args.option("mfold"), args.option("mfold-weights"),
+                                                 args.option("mfold-ensemble"), (uint64_t)jsParseFloat(args.option("seed", "20260831")), from);
+      out.said.push_back(from);
+      out.said.push_back(helicoContactState(batch, "cf-mfold", text, args.option("contacts-top")));
+    } else {
+      out.said.push_back(helicoContactState(batch, args.option("contacts"), readFile(args.option("contacts")), args.option("contacts-top")));
+    }
   } else if (!args.option("contacts-top").empty()) {
     throw std::runtime_error("--contacts-top cuts a --contacts file, and there is none");
   }

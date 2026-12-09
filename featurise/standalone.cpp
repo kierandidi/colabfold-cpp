@@ -60,6 +60,8 @@ INPUT
   --contacts=<file>        --model=helico's contact map: cf-mfold's contacts.json (its top L pairs) or text, a pair
                            a line, `i j` or `A:i B:j` [present|absent]; unlisted pairs unknown, |i-j| < 6 dropped
   --contacts-top=N         take the first N pairs of --contacts (a contacts.json: L, the residues)
+  --contacts=mfold         predict the map from the sequence with cf-mfold (MarinFold, 8 realisations) and fold with it;
+                           --mfold-weights=<dir> names its weights, --mfold=<binary> the binary, --mfold-ensemble=K
 
 ALIGNMENT (none by default: single sequence)
   --search                 the protein chains' alignments from the ColabFold MMseqs2 server, paired for a
@@ -783,7 +785,7 @@ static int bioemu2(Run& run, int (*fold)(int, char**), const char* argv0) {
 static const std::set<std::string>& readsInput(const std::string& port) {
   static const std::set<std::string> AF3 = {"job", "sequence", "a3m", "paired-a3m", "search", "search-templates", "template",
                                             "template-search-chains", "kinds", "ligands", "smiles", "modify", "max-msa", "no-span-chains", "ccd",
-                                            "contacts", "contacts-top"};   // (contacts: helico's alone - af3_export.h refuses the rest)
+                                            "contacts", "contacts-top", "mfold", "mfold-weights", "mfold-ensemble"};   // (contacts: helico's alone - af3_export.h refuses the rest)
   static const std::set<std::string> AF2 = {"job", "sequence", "a3m", "paired-a3m", "search", "template", "template-search-chains",
                                             "max-msa", "max-extra", "msa-mask", "template-pad"};
   static const std::set<std::string> EF2 = {"job", "sequence", "a3m", "kinds", "ligands", "smiles", "modify", "ccd", "max-msa"};
