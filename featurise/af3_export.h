@@ -110,7 +110,7 @@ struct Af3Export {
 struct SearchState { bool searched = false; search::Hits hits; std::vector<int> proteinAt; };
 
 struct TemplatePart { std::string text; bool hasChain = false; std::string chain; int queryChain = 0; std::string label;
-                      bool hasMapping = false; std::vector<std::pair<int, int>> mapping; };
+                      bool hasMapping = false, coordinateTarget = false; std::vector<std::pair<int, int>> mapping; };
 // opendde_v2 (variants.h unknownMasked): OpenDDE 2.0.0's masked positions - a protein, RNA or DNA token whose residue
 // is the unknown one (UNK 20, N/DN 30), not a ligand's or a modified residue's (data/inference/featurizer.py)
 inline std::vector<int> unknownMaskedTokens(const Batch& b) {
@@ -176,10 +176,21 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     o.tokenOf = &tokenOf;
     o.mapping = p.hasMapping ? &p.mapping : nullptr;
     o.policy.modified = D.templateModified; o.policy.altlocFirst = D.templateAltlocFirst;
+    // Authored coordinates bypass search-hit rewriting; OpenBind's restype policy is model-facing.
+    if (p.coordinateTarget && o.policy.modified != 3) o.policy.modified = 0;
     Built b = buildTemplate(o);
     if (b.dropped) {
       out.said.push_back("template " + std::to_string(k) + ": " + p.label + " dropped (this model reads no hit with a modified residue)");
       return std::optional<TemplateSlot>();
+    }
+    // An atomised residue has several tokens, all sharing its sequence-level template.
+    for (int t = 0; t < tokens; ++t) {
+      int r = batch.residueOfToken[t];
+      if (r < 0 || tokenOfResidue[r] == t) continue;
+      int first = tokenOfResidue[r], n = b.slot.slots;
+      b.slot.aatype[t] = b.slot.aatype[first];
+      std::copy_n(b.slot.atomMask.begin() + first * n, n, b.slot.atomMask.begin() + t * n);
+      std::copy_n(b.slot.atomPositions.begin() + first * n * 3, n * 3, b.slot.atomPositions.begin() + t * n * 3);
     }
     out.said.push_back("template " + std::to_string(k) + ": " + p.label + " -> query chain " + std::to_string(p.queryChain) + ", "
                        + std::to_string(b.residues) + "/" + std::to_string(b.of) + " residues" + (p.hasMapping ? " (the job's mapping)" : ""));
@@ -224,6 +235,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       for (auto& t : list) {
         TemplatePart p;
         p.text = t.text; p.queryChain = t.chain; p.label = t.label; p.hasMapping = t.hasMapping; p.mapping = t.mapping;
+        p.coordinateTarget = t.coordinateTarget;
         parts.push_back(p);
       }
       extra.push_back(parts);

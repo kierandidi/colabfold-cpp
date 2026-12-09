@@ -473,7 +473,7 @@ inline std::string ptmCode(const Json* type, const std::string& where,
 
 // A template the job carries inline (AF3's `templates` of a protein chain): the exporter lifts every one out
 // before the page's reader sees the job - up to four a chain, chain i's k-th in slot k - and builds them itself
-struct JobTemplate { std::string text; int chain = 0; std::string label; bool hasMapping = false; std::vector<std::pair<int, int>> mapping; };
+struct JobTemplate { std::string text; int chain = 0; std::string label; bool hasMapping = false, coordinateTarget = false; std::vector<std::pair<int, int>> mapping; };
 
 // (maxTemplates: a chain's templates read, the four a fold reads - more only for a training entry, --template-slots)
 inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTemplate>>* lifted = nullptr, size_t maxTemplates = 4) {
@@ -505,6 +505,10 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
                                        + ": queryIndices and templateIndices are two lists of one length");
             JobTemplate jt;
             jt.text = mmcif->s; jt.chain = polymerCopy; jt.label = "job template " + std::to_string(k);
+            if (const Json* target = t.get("coordinateTarget")) {
+              if (target->kind != Json::Bool) throw std::runtime_error("coordinateTarget must be boolean");
+              jt.coordinateTarget = target->b;
+            }
             if (q) {
               jt.hasMapping = true;
               for (size_t i = 0; i < q->a.size(); ++i) jt.mapping.push_back({(int)jsToNumber(&q->a[i]), (int)jsToNumber(&ti->a[i])});

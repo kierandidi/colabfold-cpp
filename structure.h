@@ -180,20 +180,23 @@ inline bool cifPath(const std::string& p) { return p.size() > 4 && p.substr(p.si
 // Preserve declared links from the featuriser's atom records, including modified residues.
 inline std::vector<std::pair<size_t, size_t>> pdbLinks(const std::string& path) {
   std::ifstream in(path);
-  std::map<std::string, size_t> byAtom;
+  std::map<std::string, std::vector<size_t>> byAtom;
   std::vector<std::pair<std::string, std::string>> keys;
   auto key = [](const std::string& line, size_t start) { return line.substr(start, 4) + line.substr(start + 9, 6); };
   std::string line;
   size_t index = 0;
   while (std::getline(in, line)) {
     if ((!line.compare(0, 4, "ATOM") || !line.compare(0, 6, "HETATM")) && line.size() >= 27) {
-      if (!byAtom.emplace(key(line, 12), index++).second)
-        throw std::runtime_error("Ambiguous atom identities in " + path);
+      byAtom[key(line, 12)].push_back(index++);
     } else if (!line.compare(0, 4, "LINK") && line.size() >= 57) {
       keys.push_back({key(line, 12), key(line, 42)});
     }
   }
   std::vector<std::pair<size_t, size_t>> links;
-  for (auto& k : keys) links.push_back({byAtom.at(k.first), byAtom.at(k.second)});
+  for (auto& k : keys) {
+    const auto& a = byAtom.at(k.first); const auto& b = byAtom.at(k.second);
+    if (a.size() != 1 || b.size() != 1) throw std::runtime_error("Ambiguous link endpoints in " + path);
+    links.push_back({a.front(), b.front()});
+  }
   return links;
 }
