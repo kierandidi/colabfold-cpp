@@ -366,6 +366,10 @@ inline Af2Export exportAf2(const Args& args) {
       std::vector<std::string> paired, chainA3ms;
       for (size_t i = 0; i < chains.size(); ++i) paired.push_back(i < pairedPaths.size() && !pairedPaths[i].empty() ? readFile(pairedPaths[i]) : "");
       for (auto& p : paths) chainA3ms.push_back(readFile(p));
+      for (size_t i = 0; i < chains.size(); ++i) {
+        validateA3mQuery(chainA3ms[i], chains[i]);
+        if (!trimWs(paired[i]).empty()) validateA3mQuery(paired[i], chains[i]);
+      }
       std::map<std::string, std::string> pairedBySequence;
       bool any = false;
       for (auto& t : paired) if (!trimWs(t).empty()) any = true;
@@ -384,6 +388,11 @@ inline Af2Export exportAf2(const Args& args) {
     }
   }
   Af2Options o;
+  if (!chains.empty()) {
+    std::string query;
+    for (auto& c : chains) query += c;
+    validateA3mQuery(a3m, query);
+  }
   if (chains.size() > 1) {
     o.chainAware = true;
     for (auto& c : chains) o.chainLengths.push_back((int)c.size());

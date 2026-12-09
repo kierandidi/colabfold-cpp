@@ -313,6 +313,12 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         m.rows.push_back(r);
         m.dels.push_back(std::vector<double>(chainSeqs[c].size(), 0));
       }
+      std::vector<int> query;
+      for (char ch : chainSeqs[c]) query.push_back(code(ch));
+      if (m.rows.empty() || m.rows[0] != query)
+        throw std::runtime_error("ESMFold2 MSA query is not its sequence (expected an ungapped query)");
+      for (const auto& row : m.rows)
+        if (row.size() != query.size()) throw std::runtime_error("ESMFold2 MSA row has wrong aligned length");
       if (c < firstToken.size()) chainMsa[firstToken[c].first] = m;
     }
     size_t deepest = 1;

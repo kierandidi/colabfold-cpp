@@ -387,6 +387,14 @@ inline std::string queryOf(const std::string& row) {
   return upper(out);
 }
 inline std::string noGaps(std::string s) { s.erase(std::remove(s.begin(), s.end(), '-'), s.end()); return s; }
+inline void validateRows(const std::vector<std::string>& rows, const std::string& sequence) {
+  if (rows.empty() || rows[0].find('-') != std::string::npos || queryOf(rows[0]) != upper(sequence))
+    throw std::runtime_error("BioEmu2 MSA query is not its sequence (expected an ungapped query)");
+  for (const auto& row : rows) {
+    size_t width = std::count_if(row.begin(), row.end(), [](char c) { return !(c >= 'a' && c <= 'z'); });
+    if (width != sequence.size()) throw std::runtime_error("BioEmu2 MSA row has wrong aligned length");
+  }
+}
 struct Row { std::vector<int> res; std::map<int, int> dels; };
 inline std::vector<Row> encodeRows(const std::vector<std::string>& rows) {
   std::vector<Row> out;
@@ -419,7 +427,7 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
     std::vector<std::string> rows = info[i].chain.hasUnpaired && !info[i].chain.unpairedMsa.empty() ? a3mRows(info[i].chain.unpairedMsa)
                                                                                                     : std::vector<std::string>();
     if (rows.empty()) rows = {seqs[i]};
-    if (queryOf(rows[0]) != upper(seqs[i])) throw std::runtime_error("MSA query of chain " + info[i].chain.id + " is not its sequence");
+    validateRows(rows, seqs[i]);
     return rows;
   };
   std::set<std::string> distinct;
@@ -447,8 +455,7 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
     int suppliedDepth = -1;
     for (int i : protein) {
       auto rows = a3mRows(info[i].chain.pairedMsa);
-      if (rows.empty() || queryOf(rows[0]) != upper(seqs[i]))
-        throw std::runtime_error("Paired MSA query of chain " + info[i].chain.id + " is not its sequence");
+      validateRows(rows, seqs[i]);
       rows.erase(rows.begin());
       if (suppliedDepth >= 0 && suppliedDepth != (int)rows.size())
         throw std::runtime_error("BioEmu2 paired MSAs must have equal row counts; use gap rows for absent partners");

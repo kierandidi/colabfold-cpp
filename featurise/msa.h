@@ -97,6 +97,13 @@ inline A3m parseA3m(const std::string& text, bool anyLetter = false) {
   return a;
 }
 
+inline void validateA3mQuery(const std::string& text, const std::string& query, bool anyLetter = false) {
+  const auto parsed = parseA3m(text, anyLetter);
+  // Use the same ambiguity normalization as the consuming parser; RNA U must stay U.
+  if (parsed.sequences[0] != parseA3m(">query\n" + query + "\n", anyLetter).sequences[0])
+    throw std::runtime_error("MSA query is not its sequence");
+}
+
 // mergeRowAlignedChainA3ms: each chain's rows side by side, row k beside row k, a short one padded with gaps
 inline std::string mergeRowAlignedChainA3ms(const std::vector<std::string>& texts, bool anyLetter = false) {
   if (texts.empty()) throw std::runtime_error("at least one chain A3M is required");
@@ -421,7 +428,7 @@ inline A3m dedupeUnpairedAgainstPaired(const A3m& unpaired, const A3m* paired, c
 inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::string>* columnKinds,
                              int mainMsaCap = 0, const std::vector<int>* chainOfColumn = nullptr,
                              bool protenixUnpairedMsa = false, bool rf3ProfileMsa = false, bool if2ProfileMsa = false,
-                             int pairing = -1) {   // (AF3's need_msa_pairing: 1, 0, or -1 unsaid - the old rule)
+                             int pairing = -1, const std::string* expectedQuery = nullptr) {   // (pairing: AF3's need_msa_pairing)
   auto codeOf = [&](const std::string& aligned, int column) {
     char ch = aligned[column];
     if (columnKinds == nullptr || (*columnKinds)[column] == "protein" ||
@@ -439,6 +446,11 @@ inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::
     p.a = parseA3m(text, columnKinds != nullptr);
     if (columnKinds && p.a.length != (int)columnKinds->size())
       throw std::runtime_error("the alignment is " + std::to_string(p.a.length) + " columns and its chains " + std::to_string(columnKinds->size()));
+    if (expectedQuery) {
+      if (p.a.length != (int)expectedQuery->size()) throw std::runtime_error("MSA query has wrong aligned length");
+      for (int c = 0; c < p.a.length; ++c)
+        if (codeOf(p.a.sequences[0], c) != codeOf(*expectedQuery, c)) throw std::runtime_error("MSA query is not its sequence");
+    }
     p.ok = true;
     return p;
   };

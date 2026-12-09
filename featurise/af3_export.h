@@ -528,6 +528,8 @@ inline Af3Export exportAf3(const Args& args) {
       alignment.present = true;
       alignment.blocks = true;
       for (size_t i = 0; i < request.chains.size(); ++i) {
+        for (const auto* block : {&job.unpaired[i], &job.paired[i]})
+          if (block->present && !block->text.empty()) validateA3mQuery(block->text, request.chains[i], request.chainKinds[i] != "protein");
         chainUnpaired.push_back(job.unpaired[i].present ? job.unpaired[i].text : "");
         chainPaired.push_back(job.paired[i].present ? job.paired[i].text : "");
       }
@@ -562,6 +564,16 @@ inline Af3Export exportAf3(const Args& args) {
       std::vector<std::string> list;
       has = !spec.empty();
       if (has) for (auto& path : splitOn(spec, ',')) list.push_back(readFile(trimWs(path)));
+      if (list.size() > 1) {
+        const auto seqs = splitOn(sequence, ':');
+        const auto kinds = haveJob ? request.chainKinds : splitOn(args.option("kinds"), ',');
+        size_t at = 0;
+        for (size_t c = 0; c < seqs.size(); ++c) if (c >= kinds.size() || kinds[c].empty() || kinds[c] == "protein") {
+          if (at >= list.size()) throw std::runtime_error("one MSA is required per protein chain");
+          validateA3mQuery(list[at++], seqs[c]);
+        }
+        if (at != list.size()) throw std::runtime_error("one MSA is required per protein chain");
+      }
       return list;
     };
     bool hasU, hasP;
@@ -680,12 +692,16 @@ inline Af3Export exportAf3(const Args& args) {
     // each column's chain: the chains the alignment spans (every polymer chain where the columns name their kinds, the
     // protein chains otherwise) - batch.js; and AF3's pairing rule, more than one unique protein sequence
     std::vector<int> chainOfColumn;
+    std::string msaQuery;
     std::set<std::string> proteinSeqs;
     { auto seqs = splitOn(sequence, ':');
       for (size_t c = 0; c < seqs.size(); ++c) {
         const bool protein = (c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein";
         if (protein) proteinSeqs.insert(seqs[c]);
-        if (!msaColumnKinds.empty() || protein) chainOfColumn.insert(chainOfColumn.end(), seqs[c].size(), (int)c);
+        if (!msaColumnKinds.empty() || protein) {
+          chainOfColumn.insert(chainOfColumn.end(), seqs[c].size(), (int)c);
+          msaQuery += seqs[c];
+        }
       } }
     // 🔴 OpenBind-0 (OpenFold3 v0.5.0) REFUSES a job whose precomputed paired alignments are not one row-aligned block:
     // each representative's (each distinct protein sequence's) paired file is cut at max_rows_paired 8,191 and every one
@@ -717,7 +733,7 @@ inline Af3Export exportAf3(const Args& args) {
       }
     }
     MsaRows rows = af3MsaFromA3m(alignment, msaColumnKinds.empty() ? nullptr : &msaColumnKinds, D.mainMsaCap, &chainOfColumn,
-                                 D.protenixUnpairedMsa, D.rf3ProfileMsa, D.if2ProfileMsa, proteinSeqs.size() > 1 ? 1 : 0);
+                                 D.protenixUnpairedMsa, D.rf3ProfileMsa, D.if2ProfileMsa, proteinSeqs.size() > 1 ? 1 : 0, &msaQuery);
     o.msa = rows.msa; o.deletionMatrix = rows.deletionMatrix;
     o.profileMsa = rows.profileMsa; o.profileDeletionMatrix = rows.profileDeletionMatrix;
     o.hasUnpairedFrom = true; o.unpairedFrom = rows.unpairedFrom;

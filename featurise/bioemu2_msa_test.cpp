@@ -1,6 +1,7 @@
 // Offline regression checks: no CCD, weights or GPU required.
 // c++ -std=c++17 -O2 -ffp-contract=off -pthread featurise/bioemu2_msa_test.cpp -ldl -o /tmp/bioemu2_msa_test
 #include "bioemu2_features.h"
+#include "msa.h"
 #include <cassert>
 #include <iostream>
 
@@ -52,6 +53,27 @@ void row(const Features& f, int at, const std::string& expected, int paired) {
 }
 
 int main() {
+  // Both native parsers retain their own alphabets and insertion counts.
+  for (const std::string bad : {">q\nAA\n>hit\nA\n", ">q\nAA\n>hit\nAAA\n",
+                          ">q\nA-A\n", ">q\nAV\n"})
+    rejects({{"AA", bad, ""}}, bad.find("hit") == std::string::npos ? "not its sequence" : "aligned length");
+  const auto inserted = features({{"AA", ">q\nAA\n>hit\nAggA\n", ""}});
+  row(inserted, 1, "AA", 0);
+  assert(inserted.ints.at("has_deletion")[3] == 1);
+  assert(inserted.floats.at("deletion_value")[3] > 0);
+  features({{"XJBZOU", ">q\nXJBZOU\n>hit\nXJbzBZOU\n", ""}});
+  lf::validateA3mQuery(">q\nBZUJO\n>hit\nDggECXX\n", "DECXX");
+  lf::validateA3mQuery(">q\nACGUN\n>hit\nACggGU-\n", "ACGUN", true);
+  lf::Alignment mixed; mixed.present = true; mixed.single = ">q\nBUACGU\n";
+  std::vector<std::string> kinds = {"protein", "protein", "rna", "rna", "rna", "rna"};
+  std::string query = "DCACGU";
+  const auto mixedRows = lf::af3MsaFromA3m(mixed, &kinds, 0, nullptr, false, false, false, -1, &query);
+  assert((mixedRows.msa[0] == std::vector<int8_t>{3, 4, 22, 24, 23, 25}));
+  for (const char* bad : {">q\nAV\n", ">q\nAA\n>hit\nA\n", ">q\nAA\n>hit\nAAA\n", ">q\nA-\n"}) {
+    bool refused = false;
+    try { lf::validateA3mQuery(bad, "AA"); } catch (const std::runtime_error&) { refused = true; }
+    assert(refused);
+  }
   const Input a{"AA", ">q\nAA\n", ">q\nAA\n>p\nAV\n"};
   const Input b{"GG", ">q\nGG\n", ">q\nGG\n>p\nGI\n"};
   rejects({a, {"GG", ">q\nGG\n", ""}}, "every protein chain");
@@ -59,6 +81,8 @@ int main() {
   rejects({{"AA", a.unpaired, ">q\nVV\n>p\nAV\n"}, b}, "not its sequence");
   rejects({a}, "use unpaired MSAs");
   rejects({a, a}, "use unpaired MSAs");
+  for (const char* bad : {">q\nAA\n>p\nA\n", ">q\nAA\n>p\nAAA\n"})
+    rejects({{"AA", a.unpaired, bad}, b}, "aligned length");
 
   auto gaps = features({{"AA", a.unpaired, a.paired + ">p2\nAL\n"},
                         {"GG", b.unpaired, ">q\nGG\n>p1\n--\n>p2\nGI\n"}});
