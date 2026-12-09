@@ -181,6 +181,15 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       out.said.push_back("template " + std::to_string(k) + ": " + p.label + " dropped (this model reads no hit with a modified residue)");
       return std::optional<TemplateSlot>();
     }
+    // An atomised residue has several tokens, all sharing its sequence-level template.
+    for (int t = 0; t < tokens; ++t) {
+      int r = batch.residueOfToken[t];
+      if (r < 0 || tokenOfResidue[r] == t) continue;
+      int first = tokenOfResidue[r], n = b.slot.slots;
+      b.slot.aatype[t] = b.slot.aatype[first];
+      std::copy_n(b.slot.atomMask.begin() + first * n, n, b.slot.atomMask.begin() + t * n);
+      std::copy_n(b.slot.atomPositions.begin() + first * n * 3, n * 3, b.slot.atomPositions.begin() + t * n * 3);
+    }
     out.said.push_back("template " + std::to_string(k) + ": " + p.label + " -> query chain " + std::to_string(p.queryChain) + ", "
                        + std::to_string(b.residues) + "/" + std::to_string(b.of) + " residues" + (p.hasMapping ? " (the job's mapping)" : ""));
     return std::optional<TemplateSlot>(b.slot);
@@ -367,6 +376,12 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     if (p.real) {
       const TemplateSlot& slot = slots[p.slot].slot;
       std::vector<int> aatype = slot.aatype;
+      if (D.name == "alphafold3") {
+        // AF3 zero-pads chains without this template; alignment gaps remain GAP.
+        std::map<int, bool> coveredChain;
+        for (int t = 0; t < tokens; ++t) if (aatype[t] != GAP_AATYPE) coveredChain[batch.asymId[t]] = true;
+        for (int t = 0; t < tokens; ++t) if (!coveredChain[batch.asymId[t]]) aatype[t] = 0;
+      }
       if (D.chaiTemplates || D.templateGapWhereNoAtoms)
         for (int t = 0; t < tokens; ++t) {
           bool any = false;
@@ -409,6 +424,15 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       E.t(q + ".pseudoBetaMask2d", g.pseudoBetaMask2d);
       E.t(q + ".unitVector", g.unitVector);
       E.t(q + ".backboneMask2d", g.backboneMask2d);
+      if (D.chaiTemplates) {
+        // Chai's aggregation mask is template coverage, not pseudo-beta presence:
+        // a backbone-only residue still contributes its frame and residue features.
+        const auto coverage = coverageOf(slots[p.slot].slot, tokens);
+        std::vector<float> mask(pairs);
+        for (int i = 0; i < tokens; ++i) for (int j = 0; j < tokens; ++j)
+          mask[(size_t)i * tokens + j] = coverage[i] * coverage[j] * slots[p.slot].mask[(size_t)i * tokens + j];
+        E.t(q + ".coverageMask2d", mask);
+      }
     }
   }
   E.m("template.passes", (double)passes.size());
@@ -684,6 +708,7 @@ inline Af3Export exportAf3(const Args& args) {
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
+  o.ccdLigandBackboneBonds = (D.base.empty() ? D.name : D.base) == "mol1";
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;

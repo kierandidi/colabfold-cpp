@@ -42,6 +42,7 @@ struct FeaturiseOptions {
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
   int declaredPolymerBonds = 0;
+  bool ccdLigandBackboneBonds = false;            // mol1: a CCD ligand cap in a polymer chain still has explicit bonds
   bool ccdUnknownResidue = false;                 // openbind0: an unknown amino acid as the CCD's UNK
   bool declaredBondFeature = false;               // chai1: every declared bond, [from][to], in declaredBondMatrix
   bool chaiConformers = false;                    // chai1: standard residues on chai-lab's conformers
@@ -110,6 +111,7 @@ struct Batch {
 };
 
 inline void writeAtomName(std::vector<int>& target, int flat, const std::string& name, int element, bool elementNames) {
+  if (name.size() > 4) throw std::runtime_error("Atom name exceeds the native four-character limit: " + name);
   std::string text = name;
   if (elementNames) {
     const auto& s = elementSymbols();
@@ -698,6 +700,22 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (auto& s : b.modifiedSpans) if (s.residue == global && !s.standard) return true;   // (rf3's atomised standard one is not)
     return false;
   };
+  auto linearPolymerBackbone = [&](const BondEnd& a, const BondEnd& c) {
+    if (a.asym != c.asym || std::abs(a.residue - c.residue) != 1 || !a.hasAtom || !c.hasAtom) return false;
+    const BondEnd& earlier = a.residue < c.residue ? a : c;
+    const BondEnd& later = a.residue < c.residue ? c : a;
+    const auto& kind = kinds[a.asym];
+    return kind == "protein" ? earlier.atom == "C" && later.atom == "N" :
+           (kind == "dna" || kind == "rna") && earlier.atom == "O3'" && later.atom == "P";
+  };
+  auto isCcdLigandEnd = [&](const BondEnd& e) {
+    if (isLigandEnd(e)) return true;
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    const auto& kind = residues[global].modification.type;
+    return !kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
+           kind.find("DNA") == std::string::npos && kind.find("RNA") == std::string::npos;
+  };
   for (size_t i = 0; i < o.bonds.size(); ++i) {
     std::string where = "bond " + std::to_string(i + 1);
     const BondEnd &f = o.bonds[i].from, &t = o.bonds[i].to;
@@ -710,6 +728,13 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     bool added;
     if (fl && tl) added = false;
     else if (fl || tl) added = o.declaredPolymerBonds != 0 && isModifiedEnd(fl ? t : f);   // (AF3's own; a rule adds it both ways)
+    // Mol1's CCD ligand classification includes caps such as ACE, even when the
+    // input places them in a protein chain and names their link C -> N.
+    else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
+    // Explicit side-chain/ring/inter-chain crosslinks are input constraints,
+    // including disulfides between adjacent residues. Keep ordinary backbone
+    // rules below unchanged. Chai already carries these in its dedicated matrix.
+    else if (!o.declaredBondFeature && !linearPolymerBackbone(f, t)) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)

@@ -23,16 +23,22 @@ namespace lf {
 struct Esmfold2Export { Entries entries; std::string pdb; std::vector<std::string> said; };
 
 // a directory holding af3-any-model's esmfold2/<name>.bin.zst
-inline bool esmfold2BlobDir(const std::string& dir) {
-  bool found = false;
+inline int esmfold2BlobBins(const std::string& dir) {
+  int bins = 0;
   if (DIR* d = opendir(dir.c_str())) {
     while (dirent* e = readdir(d)) {
       std::string n = e->d_name;
-      found = found || (!n.rfind("esmfold2", 0) && n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst"));
+      if (n.rfind("esmfold2", 0) || n.size() <= 8 || n.compare(n.size() - 8, 8, ".bin.zst")) continue;
+      n.resize(n.size() - 8);
+      if (n.size() > 5 && !n.compare(n.size() - 5, 5, ".int8")) n.resize(n.size() - 5);
+      int width = n == "esmfold2_lm600m" || n == "esmfold2_lm300m" ? 128 :
+                  n == "esmfold2" || n == "esmfold2_fast" || n == "esmfold2_1" || n == "esmfold2_1_fast" ? 64 : 0;
+      if (!width || bins) { closedir(d); throw std::runtime_error("expected one supported ESMFold2 blob in " + dir); }
+      bins = width;
     }
     closedir(d);
   }
-  return found;
+  return bins;
 }
 
 inline Esmfold2Export exportEsmfold2(const Args& args) {
@@ -108,6 +114,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     const std::string& kind = b.chainKinds[(int)b.chainOfResidue[b.residueOfToken[t]]];
     molType[t] = kind == "dna" ? MOL_DNA : kind == "rna" ? MOL_RNA : MOL_PROTEIN;
   }
+  for (auto& s : b.modifiedSpans) if (!s.oneToken) for (int t = s.from; t < s.from + s.count; ++t) atomised[t] = 1;
   int live = 0;
   for (float m : b.refMask) live += m != 0;
   int atoms = (live + 31) / 32 * 32;
@@ -120,7 +127,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         int from = t * dense + slot;
         if (b.refMask[from] == 0) continue;
         // (an unknown nucleotide's backbone at the origin: esm has no idealised positions for it - featurise.js)
-        const bool unknownNucleotide = b.aatype[t] == 30 && molType[t] != MOL_PROTEIN && molType[t] != MOL_NONPOLYMER;
+        const bool unknownNucleotide = b.aatype[t] == 30 && !atomised[t] && molType[t] != MOL_PROTEIN && molType[t] != MOL_NONPOLYMER;
         for (int x = 0; x < 3; ++x) refPos[at * 3 + x] = unknownNucleotide ? 0.f : b.refPos[from * 3 + x];
         refCharge[at] = b.refCharge[from]; refElement[at] = b.refElement[from];
         for (int i = 0; i < 4; ++i) refNames[at * 4 + i] = b.refAtomNameChars[from * 4 + i];
@@ -128,7 +135,6 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         ++at;
       }
   }
-  for (auto& s : b.modifiedSpans) if (!s.oneToken) for (int t = s.from; t < s.from + s.count; ++t) atomised[t] = 1;
   // AF3_TO_ESMFOLD2_AATYPE and AATYPE_TO_ESM_ID
   auto esmfold2Aatype = [&](int af3) {
     if (af3 >= 0 && af3 <= 19) return af3 + 2;
@@ -160,14 +166,17 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   {
     int bins = 128;
     std::string bundle = args.option("fold-bundle");
-    // (af3-any-model's ESMFold2 blobs, a directory with no manifest, are biohub's released checkpoints: AF3's 64 bins -
-    // and the port refuses a fold whose weights say otherwise, meta/contactBinsFor against its distogram's width)
-    if (!bundle.empty() && !std::ifstream(bundle + "/manifest.json") && esmfold2BlobDir(bundle)) bins = 64;
-    else if (!bundle.empty()) {
-      Json m = parseJson(readFile(bundle + "/manifest.json"));
-      const Json* trunk = m.get("trunk");
-      const Json* d = trunk ? trunk->get("distogramBins") : nullptr;
-      bins = d && !d->isNull() ? (int)d->n : 128;
+    // Released 6B models have 64 bins; the Synthyra 600M/300M tiers have 128.
+    // The runtime independently checks this metadata against the loaded head.
+    if (!bundle.empty()) {
+      int blobBins = !std::ifstream(bundle + "/manifest.json") ? esmfold2BlobBins(bundle) : 0;
+      if (blobBins) bins = blobBins;
+      else {
+        Json m = parseJson(readFile(bundle + "/manifest.json"));
+        const Json* trunk = m.get("trunk");
+        const Json* d = trunk ? trunk->get("distogramBins") : nullptr;
+        bins = d && !d->isNull() ? (int)d->n : 128;
+      }
     }
     if (bins != 128 && bins != 64) throw std::runtime_error("a " + std::to_string(bins) + "-bin distogram: only 128 (2-52) and 64 (AF3's) are known");
     auto klass = [&](int t) {

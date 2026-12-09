@@ -678,7 +678,9 @@ inline FusedRows rosettafold3Rows(const TemplateSlot& t, const std::vector<float
     (*caMask)[token] = t.atomMask[(size_t)token * NUM_DENSE + slot];
     for (int x = 0; x < 3; ++x) (*ca)[token * 3 + x] = t.atomPositions[((size_t)token * NUM_DENSE + slot) * 3 + x];
   }
-  const double noiseLevel = -7.1886193961439764;   // (Math.log(1e-4 / 16) + 1.2) / 1.5, as V8 computes it
+  // RF3 inference uses 1e-5 noise per token; pair features encode the joint
+  // scale sqrt(ns_i^2 + ns_j^2), then the AF3 noise-level transform.
+  const double noiseLevel = (std::log(std::sqrt(2.0) * 1e-5 / 16.0) + 1.2) / 1.5;
   FusedRows r;
   r.width = 66; r.tokens = tokens;
   r.fill = [=, &asymMask](int i, int j, std::vector<float>& row) {
