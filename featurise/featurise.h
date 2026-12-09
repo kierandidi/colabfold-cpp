@@ -38,6 +38,8 @@ struct FeaturiseOptions {
   struct Mod { int chain; int position; Component component; };
   std::vector<Mod> modifications;
   std::vector<DeclaredBond> bonds;
+  std::vector<bool> topologySingleBonds;           // explicit covalent SINGLE bonds from annotated structure topology
+  bool declaredAtomizedBackboneBonds = false;     // AF3: retain directed backbone links touching atom tokens
   std::vector<std::string> chainKinds;
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
@@ -715,6 +717,21 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (auto& s : b.modifiedSpans) if (s.residue == global && !s.standard) return true;   // (rf3's atomised standard one is not)
     return false;
   };
+  auto linearPolymerBackbone = [&](const BondEnd& a, const BondEnd& c) {
+    if (a.asym != c.asym || std::abs(a.residue - c.residue) != 1 || !a.hasAtom || !c.hasAtom) return false;
+    const BondEnd& earlier = a.residue < c.residue ? a : c;
+    const BondEnd& later = a.residue < c.residue ? c : a;
+    const auto& kind = kinds[a.asym];
+    return kind == "protein" ? earlier.atom == "C" && later.atom == "N" :
+           (kind == "dna" || kind == "rna") && earlier.atom == "O3'" && later.atom == "P";
+  };
+  auto isAtomizedPolymerEnd = [&](const BondEnd& e) {
+    if (isLigandEnd(e)) return false;
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    for (auto& s : b.modifiedSpans) if (s.residue == global && !s.oneToken && !s.standard) return true;
+    return false;
+  };
   // Protenix types each residue's atoms by its CCD _chem_comp.type, so a NON-POLYMER cap such as ACE inside a protein
   // chain is a LIGAND, and its link to the chain a polymer-ligand bond the bond feature keeps
   // (protenix/data/core/parser.py:2545-2570; featurizer.py:483-498)
@@ -738,6 +755,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     bool added;
     if (fl && tl) added = false;
     else if (fl || tl) added = o.declaredPolymerBonds != 0 && isModifiedEnd(fl ? t : f);   // (AF3's own; a rule adds it both ways)
+    else if (o.declaredAtomizedBackboneBonds && i < o.topologySingleBonds.size() && o.topologySingleBonds[i] &&
+             linearPolymerBackbone(f, t) && (isAtomizedPolymerEnd(f) || isAtomizedPolymerEnd(t))) added = false;
     else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;

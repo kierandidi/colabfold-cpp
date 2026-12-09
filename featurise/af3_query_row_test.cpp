@@ -2,7 +2,7 @@
 // AlphaFold 3's query-only alignment (alphafold3/model/features.py:510-572): a monomer or homomer carries the query
 // twice (its unpaired MSA and its query-only "paired" one, never deduplicated); a heteromer pairs and then drops the
 // unpaired copy, leaving one row. The export decides that (af3_export.h duplicateQueryRow); this holds the option's
-// contract and that AF3's options add no declared polymer-polymer bond (structure_cleaning.py:248-255).
+// contract and the separate public-JSON/annotated-topology polymer bond policies.
 #include "featurise.h"
 #include <cassert>
 #include <iostream>
@@ -30,5 +30,33 @@ int main() {
       auto af3 = featuriseProtein(acrossChains ? "C:C" : "CC", link);
       assert(edge(af3, 0, 1) == 0 && edge(af3, 1, 0) == 0);
     }
+  // A standard -> modified -> modified -> standard backbone: preserve only
+  // explicit topology links as directed features, never infer missing links.
+  auto modified = [](const std::string& code) {
+    return parseCcdComponent("data_" + code + "\n_chem_comp.id " + code +
+        "\n_chem_comp.type 'L-PEPTIDE LINKING'\n#\nloop_\n_chem_comp_atom.atom_id\n"
+        "_chem_comp_atom.type_symbol\n_chem_comp_atom.pdbx_model_Cartn_x_ideal\n"
+        "_chem_comp_atom.pdbx_model_Cartn_y_ideal\n_chem_comp_atom.pdbx_model_Cartn_z_ideal\n"
+        "N N 0 0 0\nC C 1 0 0\n#\n");
+  };
+  FeaturiseOptions topology;
+  topology.modifications = {{0, 2, modified("SEP")}, {0, 3, modified("TPO")}};
+  topology.bonds = {{{0, 1, true, "C"}, {0, 2, true, "N"}},
+                    {{0, 2, true, "C"}, {0, 3, true, "N"}},
+                    {{0, 3, true, "C"}, {0, 4, true, "N"}}};
+  topology.topologySingleBonds = {true, true, true};
+  const auto ordinary = featuriseProtein("GSTD", topology);
+  topology.declaredAtomizedBackboneBonds = true;
+  const auto annotated = featuriseProtein("GSTD", topology);
+  for (auto [a, b] : {std::pair{0, 1}, std::pair{2, 3}, std::pair{4, 5}}) {
+    assert(edge(ordinary, a, b) == 0);
+    assert(edge(annotated, a, b) == 1 && edge(annotated, b, a) == 0);
+  }
+  assert(ordinary.refPos == annotated.refPos && ordinary.msa == annotated.msa);
+  topology.topologySingleBonds[1] = false;
+  assert(edge(featuriseProtein("GSTD", topology), 2, 3) == 0);
+  topology.bonds.erase(topology.bonds.begin() + 1);
+  topology.topologySingleBonds.erase(topology.topologySingleBonds.begin() + 1);
+  assert(edge(featuriseProtein("GSTD", topology), 2, 3) == 0);
   std::cout << "AF3 query-row and polymer-polymer bond controls passed\n";
 }
