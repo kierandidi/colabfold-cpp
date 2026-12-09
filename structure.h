@@ -90,7 +90,8 @@ inline std::vector<ScoreChain> scoreChains(const std::vector<ScoreAtom>& atoms) 
 }
 
 // The structure as mmCIF (AlphaFold 3's own output format), for --out=*.cif: the PDB's records as
-// an _atom_site table, the per-atom pLDDT in B_iso_or_equiv. Each chain its own entity; a polymer
+// an _atom_site table, the supplied per-atom pLDDT in B_iso_or_equiv (omitted
+// when no confidence head supplied it). Each chain its own entity; a polymer
 // residue carries label_seq_id, a ligand '.'. Returns the slots in record order, as writePdb does.
 inline std::vector<size_t> writeCif(const std::string& path, const std::vector<float>& x, const float* bfactors,
                                     const std::vector<ScoreAtom>& atoms,
@@ -142,8 +143,9 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
   fprintf(f, "#\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n_atom_site.label_atom_id\n"
              "_atom_site.label_alt_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n_atom_site.label_entity_id\n"
              "_atom_site.label_seq_id\n_atom_site.pdbx_PDB_ins_code\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n"
-             "_atom_site.Cartn_z\n_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n_atom_site.auth_seq_id\n"
-             "_atom_site.auth_asym_id\n_atom_site.pdbx_PDB_model_num\n");
+             "_atom_site.Cartn_z\n_atom_site.occupancy\n");
+  if (bfactors) fprintf(f, "_atom_site.B_iso_or_equiv\n");
+  fprintf(f, "_atom_site.auth_seq_id\n_atom_site.auth_asym_id\n_atom_site.pdbx_PDB_model_num\n");
   size_t serial = 1;
   for (size_t c = 0; c < chains.size(); ++c)
     for (auto& r : chains[c].residues)
@@ -153,10 +155,11 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
         std::string el = a.element.empty() ? a.name.substr(0, 1) : a.element;
         std::string atomId = a.name.find('\'') != std::string::npos ? "\"" + a.name + "\"" : a.name;
         std::string seq = chains[c].polymer ? std::to_string(a.seq) : ".";
-        fprintf(f, "%s %zu %s %s . %s %s %d %s %s %.3f %.3f %.3f 1.00 %.2f %d %s 1\n", a.het ? "HETATM" : "ATOM", serial++,
+        fprintf(f, "%s %zu %s %s . %s %s %d %s %s %.3f %.3f %.3f 1.00", a.het ? "HETATM" : "ATOM", serial++,
                 el.c_str(), atomId.c_str(), a.comp.c_str(), a.chain.c_str(), entityOf[c], seq.c_str(),
-                a.icode == ' ' ? "?" : std::string(1, a.icode).c_str(), x[a.slot * 3], x[a.slot * 3 + 1], x[a.slot * 3 + 2],
-                bfactors ? bfactors[a.slot] : 0.0, a.seq, a.chain.c_str());
+                a.icode == ' ' ? "?" : std::string(1, a.icode).c_str(), x[a.slot * 3], x[a.slot * 3 + 1], x[a.slot * 3 + 2]);
+        if (bfactors) fprintf(f, " %.2f", bfactors[a.slot]);
+        fprintf(f, " %d %s 1\n", a.seq, a.chain.c_str());
       }
   if (!links.empty()) {
     fprintf(f, "#\nloop_\n_struct_conn.id\n_struct_conn.conn_type_id\n");
