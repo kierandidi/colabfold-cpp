@@ -1339,7 +1339,27 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   }
 
 
-  if (o.centreRefConformers) {
+  // Chai 0.6.1 AllAtomResidueTokenizer._get_ref_conformer_data keeps cached
+  // standard residues as-is, but centers nonstandard/unknown references before
+  // augmentation. The cache's names match standard_residue_pdb_codes exactly.
+  // This restores only centering; it does not add or replace any RNG draws.
+  std::set<int> chaiCachedSpaces;
+  if (o.chaiConformers) {
+    auto cached = [&](int from, int count, const std::string& code) {
+      const auto& table = chai1Conformers();
+      if (std::none_of(table.begin(), table.end(), [&](const RawConformer& c) { return code == c.residue; })) return;
+      for (int t = from; t < from + count; ++t)
+        for (int k = 0; k < DENSE; ++k)
+          if (b.refMask[t * DENSE + k] != 0) chaiCachedSpaces.insert(b.refSpaceUid[t * DENSE + k]);
+    };
+    for (int t = 0; t < polymerTokens; ++t) {
+      const auto& r = residues[b.residueOfToken[t]];
+      const int aa = b.aatype[t];
+      cached(t, 1, r.modified ? r.modification.code : aa >= 0 && aa <= 30 ? NAMES[aa] : "");
+    }
+    for (const auto& span : b.ligandSpans) cached(span.from, span.count, span.code);
+  }
+  if (o.centreRefConformers || o.chaiConformers) {
     std::map<int, std::array<double, 4>> sums;
     std::vector<int> order;
     for (int slot = 0; slot < tokens * DENSE; ++slot) {
@@ -1349,7 +1369,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       e[0] += b.refPos[slot * 3]; e[1] += b.refPos[slot * 3 + 1]; e[2] += b.refPos[slot * 3 + 2]; e[3] += 1;
     }
     for (int slot = 0; slot < tokens * DENSE; ++slot) {
-      if (b.refMask[slot] == 0 || (rawLastAny && b.refSpaceUid[slot] == rawLast)) continue;
+      // Include live reference atoms even when Chai does not predict their
+      // leaving-group positions; predDenseAtomMask is not a reference mask.
+      if (b.refMask[slot] == 0 || (rawLastAny && b.refSpaceUid[slot] == rawLast)
+          || (o.chaiConformers && chaiCachedSpaces.count(b.refSpaceUid[slot]))) continue;
       auto it = sums.find(b.refSpaceUid[slot]);
       if (it == sums.end() || it->second[3] == 0) continue;
       auto& e = it->second;
