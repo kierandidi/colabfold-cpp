@@ -54,6 +54,7 @@ struct Component {
   std::string smilesText;          // ...and that SMILES, for a family that names its atoms by canonical rank
   bool glycan = false;             // _chem_comp.type names a saccharide (parseCcdComponent)
   std::string oneLetter;           // _chem_comp.one_letter_code, "" for ? or absent
+  std::string ccdType;             // _chem_comp.type, for vendor residue identity rules
   CompGraph graph;
   bool standard = false;           // a standard residue rf3 atomises for its ligand bond (featurise.js)
 };
@@ -283,6 +284,7 @@ inline Component parseCcdComponent(const std::string& text) {
   }
   std::string letter = cifValue(text, "_chem_comp.one_letter_code");
   if (!letter.empty() && letter != "?" && letter != ".") c.oneLetter = upper(letter);
+  c.ccdType = upper(cifValue(text, "_chem_comp.type"));
   // a glycan by its dictionary type, /\bsaccharide\b/ on the lowercased value (quoted, usually)
   const std::string key = "_chem_comp.type";
   for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + 1)) {
@@ -345,6 +347,7 @@ inline Component polymerResidue(const Component& comp, bool isTerminal, const st
   out.code = comp.code;
   out.parent = comp.parent;
   out.oneLetter = comp.oneLetter;
+  out.ccdType = comp.ccdType;
   out.graph = comp.graph; out.standard = comp.standard;
   std::vector<int> renumbered(comp.atoms.size(), -1);
   int next = 0;
