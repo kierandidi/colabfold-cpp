@@ -20,7 +20,7 @@
 
 namespace lf {
 
-struct Esmfold2Export { Entries entries; std::string pdb; std::vector<std::string> said; };
+struct Esmfold2Export { Entries entries; std::string pdb, components; std::vector<std::string> said; };
 
 // a directory holding af3-any-model's esmfold2/<name>.bin.zst
 inline bool esmfold2BlobDir(const std::string& dir) {
@@ -44,15 +44,15 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   std::string kinds = args.option("kinds");
   ComponentSource components(args);
   Expanded request;
+  std::vector<OptText> jobMsas;
   bool haveJob = false;
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     Job job = jobFromJson(readFile(args.option("job")));
     for (auto& note : job.notes) out.said.push_back("job: " + note);
-    // the page's rule (web/app.js): a job's own alignments are AlphaFold 3's - refused, where they had been dropped in
-    // silence (the fold run from each chain's own row); --a3m names an alignment instead
-    if (job.hasAlignments && args.option("a3m").empty())
-      throw std::runtime_error("the job's own alignments are AlphaFold 3's - fold it with cf-af3, or name an alignment with --a3m");
+    jobMsas = job.unpaired;
+    for (auto& msa : job.paired) if (msa.present && !trimWs(msa.text).empty())
+      throw std::runtime_error("ESMFold2 accepts unpaired MSAs only");
     request = expandEntities(job.entities);
     haveJob = true;
     sequence = request.sequence;
@@ -98,6 +98,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   o.esmfold2Conformers = true;      // (every standard residue on biohub's ccd.pkl Computed conformer, raw)
   o.hasUnpairedFrom = false;
   Batch b = featuriseProtein(sequence, o);
+  applyResidueNumbering(b, request, args);
   const int T = b.tokens, dense = b.dense, CLASSES = 33, UNKNOWN = 22;
   const int MOL_PROTEIN = 0, MOL_DNA = 1, MOL_RNA = 2, MOL_NONPOLYMER = 3;
   std::vector<int> molType(T, 0);
@@ -246,9 +247,13 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   {
     const int GAP = 1, UNK = 22;
     static const std::string LETTERS = "ARNDCQEGHILKMFPSTWYV";
-    auto code = [&](char ch) { if (ch == '-') return GAP; size_t at = LETTERS.find(ch); return at != std::string::npos && ch ? (int)at + 2 : UNK; };
+    auto code = [&](char ch, const std::string& kind) {
+      if (ch == '-') return GAP;
+      if (kind == "rna") { size_t at = std::string("AGCU").find(ch); return at < 4 ? (int)at + 23 : 27; }
+      size_t at = LETTERS.find(ch); return at != std::string::npos && ch ? (int)at + 2 : UNK;
+    };
     struct Msa { std::vector<std::vector<int>> rows; std::vector<std::vector<double>> dels; };
-    auto parse = [&](const std::string& text) {
+    auto parse = [&](const std::string& text, const std::string& kind) {
       Msa m;
       // text.split(/^>/m).slice(1): each record from a line-initial ">"
       std::vector<std::string> records;
@@ -273,7 +278,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         int ins = 0;
         for (char ch : seq) {
           if (ch == '.' || (ch >= 'a' && ch <= 'z')) { ++ins; continue; }
-          r.push_back(code((char)std::toupper((unsigned char)ch)));
+          r.push_back(code((char)std::toupper((unsigned char)ch), kind));
           d.push_back(ins);
           ins = 0;
         }
@@ -292,17 +297,24 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     std::map<int, Msa> chainMsa;
     size_t proteinAt = 0;
     for (size_t c = 0; c < chainSeqs.size(); ++c) {
-      if (c >= chainKinds.size() || chainKinds[c] != "protein") continue;
-      std::string path = proteinAt < a3ms.size() ? a3ms[proteinAt] : "";
-      ++proteinAt;
+      if (c >= chainKinds.size() || (chainKinds[c] != "protein" && chainKinds[c] != "rna")) continue;
+      std::string text = c < jobMsas.size() && jobMsas[c].present ? jobMsas[c].text : "";
+      if (chainKinds[c] == "protein") {
+        std::string path = proteinAt < a3ms.size() ? a3ms[proteinAt] : "";
+        ++proteinAt;
+        if (!path.empty()) text = readFile(path);
+      }
       Msa m;
-      if (!path.empty()) m = parse(readFile(path));
+      if (!trimWs(text).empty()) m = parse(text, chainKinds[c]);
       else {
         std::vector<int> r;
-        for (char ch : chainSeqs[c]) r.push_back(code(ch));
+        for (char ch : chainSeqs[c]) r.push_back(code(ch, chainKinds[c]));
         m.rows.push_back(r);
         m.dels.push_back(std::vector<double>(chainSeqs[c].size(), 0));
       }
+      if (m.rows.empty()) throw std::runtime_error("MSA has no sequences");
+      for (auto& row : m.rows) if (row.size() != chainSeqs[c].size())
+        throw std::runtime_error("MSA width differs from the chain sequence");
       if (c < firstToken.size()) chainMsa[firstToken[c].first] = m;
     }
     size_t deepest = 1;
@@ -322,10 +334,9 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       auto it = chainMsa.find(asymId[t]);
       if (it == chainMsa.end()) { rows[t] = residueType[t]; continue; }
       const Msa& m = it->second;
-      int width = (int)m.rows[0].size();
       int firstOf = 0;
       for (auto& p : firstToken) if (p.first == asymId[t]) firstOf = p.second;
-      int col = std::min(residueIndex[t] - residueIndex[firstOf], width - 1);
+      int col = b.residueOfToken[t] - b.residueOfToken[firstOf];
       for (int r = 0; r < std::min(depth, (int)m.rows.size()); ++r) {
         bool inside = col >= 0 && col < (int)m.rows[r].size();
         rows[(size_t)r * T + t] = inside ? m.rows[r][col] : 0;
@@ -397,6 +408,8 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     }
     out.pdb = pdbText(b, positions, haveJob ? &request.bonds : nullptr);   // (export_input.mjs passes the job's bonds)
   }
+  for (auto& sp : b.ligandSpans) out.components += std::to_string(sp.from) + " " + std::to_string(sp.count) + " " + sp.code + "\n";
+  for (auto& sp : b.modifiedSpans) out.components += std::to_string(sp.from) + " " + std::to_string(sp.count) + " " + sp.code + "\n";
   return out;
 }
 

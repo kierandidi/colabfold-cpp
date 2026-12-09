@@ -77,6 +77,7 @@ inline void featuriseEsmfold2Into(const Args& args, const std::string& dir) {
   Esmfold2Export out = exportEsmfold2(args);
   fetch::makeDirs(dir);
   writeText(dir + "/pdb.template", out.pdb);       // (BEFORE the entries: model.idx is what releases a waiting fold)
+  writeText(dir + "/components.txt", out.components);
   out.entries.write(dir);
   for (auto& line : out.said) printf("%s\n", line.c_str());
   fflush(stdout);
