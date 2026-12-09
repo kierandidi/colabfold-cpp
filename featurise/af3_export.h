@@ -469,10 +469,12 @@ inline Af3Export exportAf3(const Args& args) {
   if (familyName.empty()) throw std::runtime_error("--family=<model> names the dialect (a native export reads no manifest)");
   const FamilyFlags& D = familyFor(familyName);
   const std::string familyIs = D.base.empty() ? D.name : D.base;
+  const bool af3Input = familyIs == "alphafold3";
 
   std::string sequence = args.option("sequence");
   bool haveJob = !args.option("job").empty();
   Expanded request;
+  std::vector<bool> covalentLeavingBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
   Alignment alignment;
@@ -494,6 +496,20 @@ inline Af3Export exportAf3(const Args& args) {
         if (ms->isArray()) for (auto& v : ms->a) seeds.push_back(jsToNumber(&v));
         else seeds.push_back(jsToNumber(ms));
       }
+      // Reaction pruning is independent of bond order and annotated topology.
+      // Untyped public JSON retains its existing covalent interpretation.
+      const Json* types = first ? first->get("bondedAtomTypes") : nullptr;
+      if (af3Input && !Json::absent(types)) {
+        const Json* pairs = first->get("bondedAtomPairs");
+        if ((!Json::absent(pairs) && !pairs->isArray()) || !types->isArray() ||
+            types->a.size() != (Json::absent(pairs) ? 0 : pairs->a.size()))
+          throw std::runtime_error("bondedAtomTypes must match bondedAtomPairs");
+        for (const auto& type : types->a) {
+          if (!type.isString() || (type.s != "covale" && type.s != "metalc"))
+            throw std::runtime_error("bondedAtomTypes must contain covale or metalc");
+          covalentLeavingBonds.push_back(type.s == "covale");
+        }
+      }
     }
     for (double s : seeds) if (!jsIsInteger(s) || s < 0) throw std::runtime_error("modelSeeds: " + jsNumber(s) + " is not a seed");
     for (auto& note : job.notes) {
@@ -506,6 +522,12 @@ inline Af3Export exportAf3(const Args& args) {
       for (size_t i = 0; i < seeds.size(); ++i) E.m("job.seeds." + std::to_string(i), seeds[i]);
     }
     request = expandEntities(job.entities);
+    if (!covalentLeavingBonds.empty()) {
+      if (covalentLeavingBonds.size() > request.bonds.size())
+        throw std::runtime_error("Covalent bond metadata exceeds the expanded bond graph");
+      // Explicit pairs precede generated crosslink bonds, which are covalent.
+      covalentLeavingBonds.resize(request.bonds.size(), true);
+    }
     if (!job.userCcd.empty()) components.addUserCcd(job.userCcd);
     sequence = request.sequence;
     if (job.hasAlignments) {
@@ -662,6 +684,7 @@ inline Af3Export exportAf3(const Args& args) {
     for (size_t i = 0; i < request.chainKinds.size(); ++i) k += (i ? "," : "") + request.chainKinds[i];
     kinds = k;
     o.bonds = request.bonds;
+    o.covalentLeavingBonds = covalentLeavingBonds;
   }
   for (auto& code : splitNonEmpty(args.option("ligands"), ',')) o.ligands.push_back(components.get(code));
   if (!args.option("smiles").empty()) {
@@ -749,12 +772,11 @@ inline Af3Export exportAf3(const Args& args) {
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
   // CCD ligand caps retain explicit links in every Protenix-derived family.
   o.ccdLigandBackboneBonds = familyIs == "protenix2" || familyIs == "mol1" || familyIs == "opendde";
-  const bool af3Input = (D.base.empty() ? D.name : D.base) == "alphafold3";
   o.declaredAtomizedBackboneBonds = af3Input;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;
-  o.declaredBondLeavingAtoms = D.declaredBondLeavingAtoms; o.keepLigandLeavingAtoms = D.keepLigandLeavingAtoms;
+  o.declaredBondLeavingAtoms = D.declaredBondLeavingAtoms || af3Input; o.keepLigandLeavingAtoms = D.keepLigandLeavingAtoms;
   o.dnaGapMsa = D.dnaGapMsa; o.modifiedLeavingAtEnds = D.modifiedLeavingAtEnds;
   o.modifiedNucleotideKeepsOp3 = D.modifiedNucleotideKeepsOp3; o.modifiedProteinLetter = D.modifiedProteinLetter;
   o.ccdRestype = familyIs == "protenix2" || familyIs == "mol1" || familyIs == "opendde";

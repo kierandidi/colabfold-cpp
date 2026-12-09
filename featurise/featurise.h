@@ -38,6 +38,9 @@ struct FeaturiseOptions {
   struct Mod { int chain; int position; Component component; };
   std::vector<Mod> modifications;
   std::vector<DeclaredBond> bonds;
+  // AF3 leaving-group counts only; empty means all declared bonds are covalent.
+  // Keep the full graph and the SINGLE-only topology projection independent.
+  std::vector<bool> covalentLeavingBonds;
   std::vector<std::string> chainKinds;
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
@@ -293,8 +296,12 @@ inline std::vector<Component> glycanO1Leaving(int chainCount, const std::vector<
 // -> the ligands without their leaving groups, and the (chain, index) of each chain-end residue whose terminal atom goes
 inline std::vector<Component> declaredBondLeaving(const std::vector<std::string>& chains, const std::vector<std::string>& kinds,
                                                   const FeaturiseOptions& o, std::set<std::pair<int, int>>& terminalDropped) {
+  if (!o.covalentLeavingBonds.empty() && o.covalentLeavingBonds.size() != o.bonds.size())
+    throw std::runtime_error("Covalent leaving-bond metadata must match the declared bonds");
   std::vector<std::pair<std::tuple<int, int, std::string>, int>> count;     // (in first-seen order, as a Map)
-  for (auto& bond : o.bonds)
+  for (size_t i = 0; i < o.bonds.size(); ++i) {
+    if (!o.covalentLeavingBonds.empty() && !o.covalentLeavingBonds[i]) continue;
+    const auto& bond = o.bonds[i];
     for (const BondEnd* e : {&bond.from, &bond.to}) {
       if (!e->hasAtom || e->atom.empty()) continue;
       auto key = std::make_tuple(e->asym, e->residue, e->atom);
@@ -302,6 +309,7 @@ inline std::vector<Component> declaredBondLeaving(const std::vector<std::string>
       for (auto& [k, n] : count) if (k == key) { ++n; found = true; }
       if (!found) count.push_back({key, 1});
     }
+  }
   std::vector<std::set<int>> dropOf(o.ligands.size());
   for (auto& [key, n] : count) {
     auto [asym, residue, atom] = key;

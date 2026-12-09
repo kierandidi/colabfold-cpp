@@ -13,6 +13,53 @@ Component modified(const std::string& code) {
 }
 float edge(const Batch& b, int i, int j) { return b.bondMatrix.empty() ? 0 : b.bondMatrix[i * b.tokens + j]; }
 
+void check_covalent_leaving_atoms() {
+  // The same product rule applies to a ligand copy and a modified chain end.
+  // Coordination keeps the parent inventory; absent typing means covalent.
+  for (bool terminal : {false, true}) for (int kind : {0, 1, 2, 3}) {
+    Component c = modified(terminal ? "MVA" : "QUI");
+    CompAtom leaving; leaving.name = terminal ? "OXT" : "O2";
+    leaving.element = 8; leaving.leaving = true; leaving.x = 2;
+    c.atoms.push_back(leaving); c.bonds.push_back({1, 2, 1});
+    FeaturiseOptions o;
+    o.declaredBondLeavingAtoms = true; o.declaredAtomizedBackboneBonds = true;
+    if (terminal) o.modifications = {{0, 1, c}, {1, 1, c}};
+    else o.ligands = {c, c}; // the unbound copy must retain its own leaving atom
+    if (kind != 0) {
+      o.bonds = terminal ? std::vector<DeclaredBond>{{{0,1,true,"C"},{1,1,true,"N"}}}
+                         : std::vector<DeclaredBond>{{{0,1,true,"N"},{1,1,true,"C"}}};
+      if (kind > 1) o.covalentLeavingBonds = {kind == 2};
+    }
+    const auto batch = featuriseProtein(terminal ? "X:X" : "A", o);
+    const bool drops = kind == 1 || kind == 2;
+    if (terminal) {
+      assert(batch.modifiedSpans[0].count == (drops ? 2 : 3));
+      assert(batch.modifiedSpans[1].count == 3);
+      if (kind != 0) {
+        const int to = batch.modifiedSpans[1].from;
+        assert(edge(batch, 1, to) == 1 && edge(batch, to, 1) == 1);
+      }
+    } else {
+      assert(batch.ligandSpans[0].count == (drops ? 2 : 3));
+      assert(batch.ligandSpans[1].count == 3);
+    }
+    assert(o.bonds.size() == (kind == 0 ? 0 : 1));
+    assert(c.atoms.size() == 3 && c.bonds.size() == 1);
+    // An explicitly used leaving endpoint must fail rather than disappear.
+    if (kind == 2) {
+      o.bonds.push_back(terminal ? DeclaredBond{{0,1,true,"OXT"},{1,1,true,"N"}}
+                                 : DeclaredBond{{0,1,true,"N"},{1,1,true,"O2"}});
+      o.covalentLeavingBonds.push_back(true);
+      bool refused = false;
+      try { featuriseProtein(terminal ? "X:X" : "A", o); }
+      catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("has no atom " + leaving.name) != std::string::npos;
+      }
+      assert(refused);
+    }
+  }
+}
+
 void check_rf3_template_centers() {
   // RF3 uses each atomized token's center, including SE/P outside atom37;
   // missing template atoms stay unset and a standard residue is unchanged.
@@ -60,6 +107,7 @@ HETATM P SEP A 3 9 0 0 1
 }
 
 int main() {
+  check_covalent_leaving_atoms();
   check_rf3_template_centers();
   FeaturiseOptions o;
   o.declaredAtomizedBackboneBonds = true;
