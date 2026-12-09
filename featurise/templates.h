@@ -541,7 +541,7 @@ inline Built buildTemplate(const BuildOptions& o) {
 }
 
 // mergeTemplateSlots: several chains' dense slots as one, each token from the one part that covers it
-inline TemplateSlot mergeTemplateSlots(const std::vector<TemplateSlot>& slots) {
+inline TemplateSlot mergeTemplateSlots(const std::vector<TemplateSlot>& slots, bool alignedCoverage = false) {
   if (slots.empty()) throw std::runtime_error("no template slots to merge");
   if (slots.size() == 1) return slots[0];
   int tokens = (int)slots[0].aatype.size();
@@ -556,7 +556,7 @@ inline TemplateSlot mergeTemplateSlots(const std::vector<TemplateSlot>& slots) {
     for (int t = 0; t < tokens; ++t) {
       bool any = false;
       for (int k = 0; k < NUM_DENSE; ++k) if (s.atomMask[(size_t)t * NUM_DENSE + k] > 0) { any = true; break; }
-      if (!any) continue;
+      if (alignedCoverage ? s.aatype[t] == GAP_AATYPE : !any) continue;
       if (taken[t]) throw std::runtime_error("two template slots both cover token " + std::to_string(t));
       taken[t] = 1;
       m.aatype[t] = s.aatype[t];
@@ -613,8 +613,12 @@ inline std::vector<float> multichainMaskFor(const std::vector<int>& asymId, int 
     }
   return mask;
 }
-inline std::vector<float> coverageOf(const TemplateSlot& t, int tokens) {
+inline std::vector<float> coverageOf(const TemplateSlot& t, int tokens, bool alignedCoverage = false) {
   std::vector<float> c(tokens, 0);
+  if (alignedCoverage) {
+    for (int token = 0; token < tokens; ++token) c[token] = t.aatype[token] != GAP_AATYPE;
+    return c;
+  }
   for (int token = 0; token < tokens; ++token)
     for (int k = 0; k < t.slots; ++k) if (t.atomMask[(size_t)token * t.slots + k] > 0) { c[token] = 1; break; }
   return c;
@@ -742,7 +746,9 @@ inline FusedRows rosettafold3Rows(const TemplateSlot& t, const std::vector<float
     (*caMask)[token] = t.atomMask[(size_t)token * NUM_DENSE + slot];
     for (int x = 0; x < 3; ++x) (*ca)[token * 3 + x] = t.atomPositions[((size_t)token * NUM_DENSE + slot) * 3 + x];
   }
-  const double noiseLevel = -7.1886193961439764;   // (Math.log(1e-4 / 16) + 1.2) / 1.5, as V8 computes it
+  // RF3 inference uses 1e-5 noise per token; pair features encode the joint
+  // scale sqrt(ns_i^2 + ns_j^2), then the AF3 noise-level transform.
+  const double noiseLevel = (std::log(std::sqrt(2.0) * 1e-5 / 16.0) + 1.2) / 1.5;
   FusedRows r;
   r.width = 66; r.tokens = tokens;
   r.fill = [=, &asymMask](int i, int j, std::vector<float>& row) {
@@ -832,7 +838,14 @@ inline FusedRows protenixRows(const TemplateSlot& t, const std::vector<float>& m
     size_t pair = (size_t)i * tokens + j;
     if (g->bin[pair] >= 0) row[g->bin[pair]] = 1;
     row[distogramBins] = g->pseudoBetaMask2d[pair];
-    int ci = (*aatype)[j], cj = (*aatype)[i];
+    // a_proj retains the vendor's 32-class order. TemplateSlot uses AF3's
+    // 31-class order, where GAP=21 instead of vendor GAP=31.
+    static constexpr int vendorRestype[] = {
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+      31, 21, 22, 23, 24, 26, 27, 28, 29, 25
+    };
+    auto mapped = [&](int code) { return code >= 0 && code < 31 ? vendorRestype[code] : -1; };
+    int ci = mapped((*aatype)[j]), cj = mapped((*aatype)[i]);
     if (ci >= 0 && ci < restypes) row[restypeI + ci] = 1;
     if (cj >= 0 && cj < restypes) row[restypeJ + cj] = 1;
     for (int x = 0; x < 3; ++x) row[vectorAt + x] = g->unitVector[pair * 3 + x];

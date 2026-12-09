@@ -407,6 +407,8 @@ inline int scorePdbMain(const std::string& path) {
 inline std::vector<size_t> writeCif(const std::string& path, const std::vector<float>& x, const float* bfactors) {
   const std::vector<ScoreAtom>& atoms = foldAtoms().atoms;
   const std::vector<ScoreChain>& chains = foldAtoms().chains;
+  bool hasPolymer = false;
+  for (const auto& chain : chains) hasPolymer |= chain.polymer;
   // one ENTITY per distinct chain (its residue names in order), as mmCIF means it and AF3's own
   // writer does: copies of one sequence share it (one entity a chain also broke AF3's reader past
   // ten entities - it paired chain A with another entity's sequence)
@@ -435,10 +437,11 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
     for (auto& r : c.residues) if (dnaRes(atoms[r.atoms[0]].res)) return "polydeoxyribonucleotide";
     return "polyribonucleotide";
   };
-  fprintf(f, "#\nloop_\n_entity_poly.entity_id\n_entity_poly.type\n");
+  // A loop with no rows is invalid CIF; ligand-only outputs have no polymer categories.
+  if (hasPolymer) fprintf(f, "#\nloop_\n_entity_poly.entity_id\n_entity_poly.type\n");
   for (size_t e = 0; e < firstOfEntity.size(); ++e)
     if (chains[firstOfEntity[e]].polymer) fprintf(f, "%zu %s\n", e + 1, polyType(chains[firstOfEntity[e]]));
-  fprintf(f, "#\nloop_\n_entity_poly_seq.entity_id\n_entity_poly_seq.num\n_entity_poly_seq.mon_id\n_entity_poly_seq.hetero\n");
+  if (hasPolymer) fprintf(f, "#\nloop_\n_entity_poly_seq.entity_id\n_entity_poly_seq.num\n_entity_poly_seq.mon_id\n_entity_poly_seq.hetero\n");
   for (size_t e = 0; e < firstOfEntity.size(); ++e) {
     const ScoreChain& chain = chains[firstOfEntity[e]];
     if (!chain.polymer) continue;

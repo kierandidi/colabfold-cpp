@@ -1,6 +1,7 @@
 // shared/bioemu2/featurise.js, natively: BioEmu2's own feature dict from an AlphaFold 3 job, byte for byte the
 // JavaScript's (tools/check-native-bioemu2.mjs holds the two together). Every convention is documented there; this
-// file only transcribes. Doubles where the JavaScript computes in doubles, a float rounding where it stores into a
+// file follows those numeric conventions, while preserving independent heteromer MSA rows instead of the
+// historical minimum-depth positional zip. Doubles where the JavaScript computes in doubles, a float rounding where it stores into a
 // Float32Array, and jsmath's V8 atan where it calls Math.atan.
 #pragma once
 #include <algorithm>
@@ -86,6 +87,11 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
     return at < 0 || at >= (int)row.size() ? std::string() : row[at];
   };
   if (loop.rows.empty()) throw std::runtime_error(code + " has no atoms in the CCD");
+  int heavyAtoms = 0;
+  for (auto& row : loop.rows) {
+    const auto symbol = upper(get(row, "type_symbol"));
+    if (symbol != "H" && symbol != "D") ++heavyAtoms;
+  }
   bool ideal = true;
   for (auto& row : loop.rows)
     for (const char* axis : {"x", "y", "z"}) ideal = ideal && finiteNumber(get(row, std::string("pdbx_model_Cartn_") + axis + "_ideal"));
@@ -108,8 +114,11 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
     int k = 0;
     for (const char* axis : {"x", "y", "z"}) {
       std::string v = get(row, std::string(ideal ? "pdbx_model_Cartn_" : "model_Cartn_") + axis + (ideal ? "_ideal" : ""));
-      if (!finiteNumber(v)) throw std::runtime_error(code + ": atom " + name + " has no usable coordinates");
-      p[k++] = std::strtod(v.c_str(), nullptr);
+      // A monatomic component has no internal geometry; centering places it at
+      // the origin even when its CCD omits ideal and model coordinates.
+      if (!finiteNumber(v) && heavyAtoms != 1)
+        throw std::runtime_error(code + ": atom " + name + " has no usable coordinates");
+      p[k++] = finiteNumber(v) ? std::strtod(v.c_str(), nullptr) : 0.0;
     }
     xyz.push_back(p);
   }
@@ -416,27 +425,37 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
   std::set<std::string> distinct;
   for (auto& [i, s] : seqs) distinct.insert(s);
   bool heteromeric = distinct.size() > 1;
-  bool pairedGiven = heteromeric;
-  for (int i : protein) pairedGiven = pairedGiven && info[i].chain.hasPaired && !info[i].chain.pairedMsa.empty();
+  int pairedChains = 0;
+  for (int i : protein) if (info[i].chain.hasPaired && !info[i].chain.pairedMsa.empty()) ++pairedChains;
+  if (pairedChains && !heteromeric)
+    throw std::runtime_error("BioEmu2 paired MSAs require a heteromer; use unpaired MSAs for monomers and homomers");
+  if (pairedChains && pairedChains != (int)protein.size())
+    throw std::runtime_error("BioEmu2 paired MSAs must be supplied for every protein chain");
+  bool pairedGiven = heteromeric && pairedChains > 0;
+  std::map<int, std::vector<std::string>> unpaired;
+  for (int i : protein) {
+    auto rows = unpairedRows(i);
+    if ((int)rows.size() > maxSeqs) rows.resize(maxSeqs);
+    unpaired[i] = rows;
+  }
   int nChains = (int)info.size();
   std::map<int, std::vector<Row>> msas;
   std::vector<std::vector<int>> pairing, isPaired;
   auto all = [&](int v) { return std::vector<int>(nChains, v); };
   if (pairedGiven) {
-    std::map<int, std::vector<std::string>> pairedRows, unpaired;
-    int depth = maxSeqs - 1;
+    std::map<int, std::vector<std::string>> pairedRows;
+    int suppliedDepth = -1;
     for (int i : protein) {
       auto rows = a3mRows(info[i].chain.pairedMsa);
-      if ((int)rows.size() > MAX_PAIRED_SEQS + 1) rows.resize(MAX_PAIRED_SEQS + 1);
-      std::vector<std::string> kept;
-      for (size_t k = 1; k < rows.size(); ++k) if (!noGaps(rows[k]).empty()) kept.push_back(rows[k]);
-      if ((int)kept.size() > MAX_PAIRED_SEQS) kept.resize(MAX_PAIRED_SEQS);
-      pairedRows[i] = kept;
-      auto u = unpairedRows(i);
-      if ((int)u.size() > maxSeqs) u.resize(maxSeqs);
-      unpaired[i] = u;
+      if (rows.empty() || queryOf(rows[0]) != upper(seqs[i]))
+        throw std::runtime_error("Paired MSA query of chain " + info[i].chain.id + " is not its sequence");
+      rows.erase(rows.begin());
+      if (suppliedDepth >= 0 && suppliedDepth != (int)rows.size())
+        throw std::runtime_error("BioEmu2 paired MSAs must have equal row counts; use gap rows for absent partners");
+      suppliedDepth = (int)rows.size();
+      pairedRows[i] = rows;
     }
-    for (int i : protein) depth = std::min(depth, (int)pairedRows[i].size());
+    int depth = std::min({suppliedDepth, MAX_PAIRED_SEQS, maxSeqs - 1});
     for (int i : protein) {
       std::vector<std::string> combined = {seqs[i]};
       for (int k = 0; k < depth; ++k) combined.push_back(pairedRows[i][k]);
@@ -450,7 +469,12 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
     isPaired.push_back(all(1));
     for (int k = 1; k <= depth; ++k) {
       std::vector<int> p(nChains), q(nChains);
-      for (int c = 0; c < nChains; ++c) { p[c] = isProtein(c) ? k : -1; q[c] = isProtein(c) ? 1 : 0; }
+      int present = 0;
+      for (int c : protein) if (!queryOf(pairedRows[c][k - 1]).empty()) ++present;
+      for (int c = 0; c < nChains; ++c) {
+        p[c] = isProtein(c) ? k : -1;
+        q[c] = isProtein(c) && present > 1 && !queryOf(pairedRows[c][k - 1]).empty() ? 1 : 0;
+      }
       pairing.push_back(p);
       isPaired.push_back(q);
     }
@@ -458,19 +482,40 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
     int maxUnpaired = INT32_MIN;
     for (int c : protein) maxUnpaired = std::max(maxUnpaired, (int)msas[c].size() - offset);
     for (int k = 0; k < maxUnpaired; ++k) {
-      std::vector<int> p(nChains);
-      for (int c = 0; c < nChains; ++c) p[c] = isProtein(c) && offset + k < (int)msas[c].size() ? offset + k : -1;
-      pairing.push_back(p);
-      isPaired.push_back(all(0));
-      if ((int)pairing.size() >= maxSeqs) break;
+      for (int chain : protein) {
+        if ((int)pairing.size() >= maxSeqs) break;
+        if (offset + k >= (int)msas[chain].size()) continue;
+        auto p = all(-1);
+        p[chain] = offset + k;
+        pairing.push_back(p);
+        isPaired.push_back(all(0));
+      }
     }
   } else {
     for (int i : protein) {
-      auto rows = unpairedRows(i);
-      if ((int)rows.size() > maxSeqs) rows.resize(maxSeqs);
-      msas[i] = encodeRows(rows);
+      msas[i] = encodeRows(unpaired[i]);
     }
     bool homomeric = distinct.size() == 1 && protein.size() > 1;
+    bool sharedHomomerMsa = homomeric;
+    for (int i : protein) sharedHomomerMsa = sharedHomomerMsa && unpaired[i] == unpaired[protein[0]];
+    if (protein.size() > 1 && !sharedHomomerMsa) {
+      // Independent alignments are not positionally paired. Preserve their
+      // rows with gaps on other chains, including query-only partner chains.
+      pairing.push_back(all(0));
+      isPaired.push_back(all(1));
+      int maxRows = 0;
+      for (int c : protein) maxRows = std::max(maxRows, (int)msas[c].size());
+      for (int k = 1; k < maxRows; ++k) {
+        for (int chain : protein) {
+          if ((int)pairing.size() >= maxSeqs) break;
+          if (k >= (int)msas[chain].size()) continue;
+          auto p = all(-1);
+          p[chain] = k;
+          pairing.push_back(p);
+          isPaired.push_back(all(0));
+        }
+      }
+    } else {
     int nSeqs = 1;
     if (!protein.empty()) { nSeqs = INT32_MAX; for (int c : protein) nSeqs = std::min(nSeqs, (int)msas[c].size()); }
     nSeqs = std::min(nSeqs, maxSeqs);
@@ -480,6 +525,7 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
       std::vector<int> p(nChains);
       for (int c = 0; c < nChains; ++c) p[c] = isProtein(c) ? k : (k == 0 ? 0 : -1);
       pairing.push_back(p);
+    }
     }
   }
   for (int c = 0; c < nChains; ++c) {

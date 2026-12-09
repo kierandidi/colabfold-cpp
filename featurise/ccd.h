@@ -49,6 +49,7 @@ struct Component {
   std::vector<CompAtom> atoms;
   std::vector<CompBond> bonds;
   std::string parent;              // "" is null
+  std::string type;                // upper-cased _chem_comp.type; empty when unknown
   std::vector<CompPart> residues;  // ligandChain's; empty for one component
   bool smiles = false;             // built from a SMILES (shared/chem), not read from the dictionary
   std::string smilesText;          // ...and that SMILES, for a family that names its atoms by canonical rank
@@ -272,6 +273,8 @@ inline Component parseCcdComponent(const std::string& text) {
   }
   std::string named = cifValue(text, "_chem_comp.mon_nstd_parent_comp_id");
   if (!named.empty() && named != "?" && named != ".") c.parent = upper(named.substr(0, named.find(',')));
+  const std::string type = cifValue(text, "_chem_comp.type");
+  if (!type.empty() && type != "?" && type != ".") c.type = upper(type);
   for (auto& row : atomLoop.rows) {
     c.graph.names.push_back(atOr(row, "atom_id", "")); c.graph.elements.push_back(atOr(row, "type_symbol", ""));
     c.graph.leaving.push_back(upper(atOr(row, "pdbx_leaving_atom_flag", "N")) == "Y");
@@ -344,6 +347,7 @@ inline Component polymerResidue(const Component& comp, bool isTerminal, const st
   Component out;
   out.code = comp.code;
   out.parent = comp.parent;
+  out.type = comp.type;
   out.oneLetter = comp.oneLetter;
   out.graph = comp.graph; out.standard = comp.standard;
   std::vector<int> renumbered(comp.atoms.size(), -1);

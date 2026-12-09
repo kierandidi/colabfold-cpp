@@ -42,6 +42,8 @@ struct FeaturiseOptions {
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
   int declaredPolymerBonds = 0;
+  bool ccdLigandBackboneBonds = false;            // mol1: a CCD ligand cap in a polymer chain still has explicit bonds
+  bool declaredAtomizedBackboneBonds = false;    // AF3: explicit modified-residue backbone links remain directed
   bool ccdUnknownResidue = false;                 // openbind0: an unknown amino acid as the CCD's UNK
   bool declaredBondFeature = false;               // chai1: every declared bond, [from][to], in declaredBondMatrix
   bool chaiConformers = false;                    // chai1: standard residues on chai-lab's conformers
@@ -56,6 +58,7 @@ struct FeaturiseOptions {
   bool modifiedLeavingAtEnds = false;             // openbind0: a modified residue's CCD leaving atoms at the chain ends too
   bool modifiedNucleotideKeepsOp3 = false;        // intellifold2, chai1: a modified nucleotide keeps its OP3 mid-chain
   bool modifiedProteinLetter = false;             // intellifold2: a modified residue's restype its CCD one-letter code (protein table)
+  bool ccdRestype = false;                        // Protenix/OpenDDE: CCD type and one-letter identity, independent of MSA query
   bool unresolvedLeavingAtoms = false;            // chai1: a ligand's leaving group at a declared bond a token it does not place
   bool ligandMsaUnk = false;                      // boltz2: a ligand token's MSA query row the protein UNK, not the gap
   bool proteinOnlyMsa = false, zeroDeletions = false, profileOverAllRows = false;   // boltz2 (rf3: the first): featurise.js
@@ -110,6 +113,7 @@ struct Batch {
 };
 
 inline void writeAtomName(std::vector<int>& target, int flat, const std::string& name, int element, bool elementNames) {
+  if (name.size() > 4) throw std::runtime_error("Atom name exceeds the native four-character limit: " + name);
   std::string text = name;
   if (elementNames) {
     const auto& s = elementSymbols();
@@ -203,6 +207,17 @@ inline int proteinLetterAatype(const std::string& letter) {
   static const std::string letters = "ARNDCQEGHILKMFPSTWYV";
   size_t at = letter.size() == 1 ? letters.find(letter[0]) : std::string::npos;
   return at == std::string::npos ? 20 : (int)at;
+}
+// Protenix add_cano_seq_resname: the component's own CCD type and one-letter
+// code, not its typed parent sequence (PCA is Q despite its GLU parent).
+inline int ccdRestype(const Component& c) {
+  if (c.type.find("PEPTIDE") != std::string::npos && c.type != "PEPTIDE-LIKE")
+    return proteinLetterAatype(c.oneLetter);
+  std::string kind = c.type.find("DNA") != std::string::npos ? "dna"
+                   : c.type.find("RNA") != std::string::npos ? "rna" : "";
+  if (kind.empty()) return UNK_AATYPE;
+  int a = c.oneLetter.size() == 1 ? nucleicAatypeFor(kind, c.oneLetter[0]) : -1;
+  return a < 0 ? 30 : a;
 }
 inline Component withoutAtoms(const Component& l, const std::set<int>& drop) {
   if (drop.empty()) return l;
@@ -567,6 +582,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (size_t atom = 0; atom < M.atoms.size(); ++atom) {
       const CompAtom& s = M.atoms[atom];
       setToken(token, M.standard ? parentAatype(R.kind, R.code)
+                      : o.ccdRestype ? ccdRestype(M)
                       : o.modifiedProteinLetter ? proteinLetterAatype(M.oneLetter)
                       : o.atomizedUnknownRestype == 2 || o.atomizedUnknownRestype == 4 || ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3) && R.kind == "protein") ? UNK_AATYPE
                       : o.atomizedUnknownRestype == 3 ? 30 : parentAatype(R.kind, R.code),
@@ -698,6 +714,35 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (auto& s : b.modifiedSpans) if (s.residue == global && !s.standard) return true;   // (rf3's atomised standard one is not)
     return false;
   };
+  auto linearPolymerBackbone = [&](const BondEnd& a, const BondEnd& c) {
+    if (a.asym != c.asym || std::abs(a.residue - c.residue) != 1 || !a.hasAtom || !c.hasAtom) return false;
+    const BondEnd& earlier = a.residue < c.residue ? a : c;
+    const BondEnd& later = a.residue < c.residue ? c : a;
+    const auto& kind = kinds[a.asym];
+    return kind == "protein" ? earlier.atom == "C" && later.atom == "N" :
+           (kind == "dna" || kind == "rna") && earlier.atom == "O3'" && later.atom == "P";
+  };
+  auto isCcdLigandEnd = [&](const BondEnd& e) {
+    if (isLigandEnd(e)) return true;
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    const auto& kind = residues[global].modification.type;
+    return !kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
+           kind.find("DNA") == std::string::npos && kind.find("RNA") == std::string::npos;
+  };
+  auto isAtomizedPolymerEnd = [&](const BondEnd& e) {
+    if (isLigandEnd(e)) return false;
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    // AF3 represents standard residues (including MSE) with one token. An
+    // explicit modification annotation does not change that classification.
+    static const std::set<std::string> peptide = {"ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
+      "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL", "UNK", "MSE"};
+    static const std::set<std::string> nucleic = {"A", "C", "G", "U", "DA", "DC", "DG", "DT", "N", "DN"};
+    for (auto& s : b.modifiedSpans) if (s.residue == global && !s.oneToken && !s.standard)
+      return !(kinds[e.asym] == "protein" ? peptide : nucleic).count(s.code);
+    return false;
+  };
   for (size_t i = 0; i < o.bonds.size(); ++i) {
     std::string where = "bond " + std::to_string(i + 1);
     const BondEnd &f = o.bonds[i].from, &t = o.bonds[i].to;
@@ -710,6 +755,15 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     bool added;
     if (fl && tl) added = false;
     else if (fl || tl) added = o.declaredPolymerBonds != 0 && isModifiedEnd(fl ? t : f);   // (AF3's own; a rule adds it both ways)
+    // Mol1's CCD ligand classification includes caps such as ACE, even when the
+    // input places them in a protein chain and names their link C -> N.
+    else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
+    else if (o.declaredAtomizedBackboneBonds && linearPolymerBackbone(f, t) &&
+             (isAtomizedPolymerEnd(f) || isAtomizedPolymerEnd(t))) added = false;
+    // Explicit side-chain/ring/inter-chain crosslinks are input constraints,
+    // including disulfides between adjacent residues. Keep ordinary backbone
+    // rules below unchanged. Chai already carries these in its dedicated matrix.
+    else if (!o.declaredBondFeature && !linearPolymerBackbone(f, t)) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)
@@ -983,7 +1037,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
   std::vector<int> queryRow = b.aatype;
-  if ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3 || o.atomizedUnknownRestype == 4) && !o.atomizedUnknownMsa)
+  if (o.ccdRestype || ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3 || o.atomizedUnknownRestype == 4) && !o.atomizedUnknownMsa))
     for (auto& span : b.modifiedSpans) {
       // (genuine Boltz-2's one-token residue reads the protein unknown in the query row: featurise.js)
       int parent = span.oneToken ? UNK_AATYPE : parentAatype(residues[span.residue].kind, residues[span.residue].code);
@@ -1298,7 +1352,27 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   }
 
 
-  if (o.centreRefConformers) {
+  // Chai 0.6.1 AllAtomResidueTokenizer._get_ref_conformer_data keeps cached
+  // standard residues as-is, but centers nonstandard/unknown references before
+  // augmentation. The cache's names match standard_residue_pdb_codes exactly.
+  // This restores only centering; it does not add or replace any RNG draws.
+  std::set<int> chaiCachedSpaces;
+  if (o.chaiConformers && !o.centreRefConformers) {
+    auto cached = [&](int from, int count, const std::string& code) {
+      const auto& table = chai1Conformers();
+      if (std::none_of(table.begin(), table.end(), [&](const RawConformer& c) { return code == c.residue; })) return;
+      for (int t = from; t < from + count; ++t)
+        for (int k = 0; k < DENSE; ++k)
+          if (b.refMask[t * DENSE + k] != 0) chaiCachedSpaces.insert(b.refSpaceUid[t * DENSE + k]);
+    };
+    for (int t = 0; t < polymerTokens; ++t) {
+      const auto& r = residues[b.residueOfToken[t]];
+      const int aa = b.aatype[t];
+      cached(t, 1, r.modified ? r.modification.code : aa >= 0 && aa <= 30 ? NAMES[aa] : "");
+    }
+    for (const auto& span : b.ligandSpans) cached(span.from, span.count, span.code);
+  }
+  if (o.centreRefConformers || o.chaiConformers) {
     std::map<int, std::array<double, 4>> sums;
     std::vector<int> order;
     for (int slot = 0; slot < tokens * DENSE; ++slot) {
@@ -1308,7 +1382,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       e[0] += b.refPos[slot * 3]; e[1] += b.refPos[slot * 3 + 1]; e[2] += b.refPos[slot * 3 + 2]; e[3] += 1;
     }
     for (int slot = 0; slot < tokens * DENSE; ++slot) {
-      if (b.refMask[slot] == 0 || (rawLastAny && b.refSpaceUid[slot] == rawLast)) continue;
+      // Include live reference atoms even when Chai does not predict their
+      // leaving-group positions; predDenseAtomMask is not a reference mask.
+      if (b.refMask[slot] == 0 || (rawLastAny && b.refSpaceUid[slot] == rawLast)
+          || chaiCachedSpaces.count(b.refSpaceUid[slot])) continue;
       auto it = sums.find(b.refSpaceUid[slot]);
       if (it == sums.end() || it->second[3] == 0) continue;
       auto& e = it->second;

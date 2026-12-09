@@ -182,6 +182,15 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       out.said.push_back("template " + std::to_string(k) + ": " + p.label + " dropped (this model reads no hit with a modified residue)");
       return std::optional<TemplateSlot>();
     }
+    // An atomised residue has several tokens, all sharing its sequence-level template.
+    for (int t = 0; t < tokens; ++t) {
+      int r = batch.residueOfToken[t];
+      if (r < 0 || tokenOfResidue[r] == t) continue;
+      int first = tokenOfResidue[r], n = b.slot.slots;
+      b.slot.aatype[t] = b.slot.aatype[first];
+      std::copy_n(b.slot.atomMask.begin() + first * n, n, b.slot.atomMask.begin() + t * n);
+      std::copy_n(b.slot.atomPositions.begin() + first * n * 3, n * 3, b.slot.atomPositions.begin() + t * n * 3);
+    }
     out.said.push_back("template " + std::to_string(k) + ": " + p.label + " -> query chain " + std::to_string(p.queryChain) + ", "
                        + std::to_string(b.residues) + "/" + std::to_string(b.of) + " residues" + (p.hasMapping ? " (the job's mapping)" : ""));
     return std::optional<TemplateSlot>(b.slot);
@@ -211,7 +220,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       if (auto one = buildPart(p, (int)k)) parts.push_back(*one);
     }
     if (parts.empty()) continue;   // (every part dropped by the model's template policy)
-    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts);
+    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts, D.chaiTemplates);
     bool spanChains = parts.size() > 1 && !packed && !args.has("no-span-chains");
     std::vector<float> coverage = coverageOf(slot, tokens);
     slots.push_back({slot, multichainMaskFor(batch.asymId, tokens, &coverage, spanChains)});
@@ -286,9 +295,19 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     std::vector<TemplateSlot> parts;
     for (auto& p : extra[k]) if (auto one = buildPart(p, (int)k)) parts.push_back(*one);
     if (parts.empty()) continue;
-    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts);
+    TemplateSlot slot = parts.size() == 1 ? parts[0] : mergeTemplateSlots(parts, D.chaiTemplates);
     std::vector<float> coverage = coverageOf(slot, tokens);
     slots.push_back({slot, multichainMaskFor(batch.asymId, tokens, &coverage, false)});
+  }
+  // Protenix pads templates per chain before concatenating chains: a chain
+  // without templates has one GAP slot, followed by zero slots. A chain with
+  // templates has only zero slots after its last real template.
+  const bool protenixTemplates = D.fusedDistogramBins == 39 && D.fusedRestypes == 32;
+  if (protenixTemplates) for (size_t k = 1; k < slots.size(); ++k) {
+    auto& slot = slots[k].slot;
+    std::set<int> coveredChains;
+    for (int t = 0; t < tokens; ++t) if (slot.aatype[t] != GAP_AATYPE) coveredChains.insert(batch.asymId[t]);
+    for (int t = 0; t < tokens; ++t) if (!coveredChains.count(batch.asymId[t])) slot.aatype[t] = 0;
   }
   // opendde_v2: no template atoms at a masked position, and a template's restype UNK at a protein one - in its empty
   // slots too (2.0.0 sanitises after its dummy templates are built)
@@ -355,7 +374,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     int empty = N_TEMPLATES - (int)slots.size();
     if (empty > 0 && D.templateGapWhereNoAtoms) passes.push_back({empty, false, 0, 21, false});   // (openbind0: every empty slot GAP)
     else if (slots.empty() && D.emptyTemplateGapAll) passes.push_back({empty, false, 0, 21, false});   // (opendde_v2: no template, all GAP)
-    else if (empty > 0 && D.emptyTemplateAatype >= 0) {
+    else if (empty > 0 && D.emptyTemplateAatype >= 0 && (slots.empty() || !protenixTemplates)) {
       passes.push_back({1, false, 0, D.emptyTemplateAatype, false});
       if (empty > 1) passes.push_back({empty - 1, false, 0, 0, false});
     } else if (empty > 0) passes.push_back({empty, false, 0, 0, false});
@@ -375,7 +394,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
         for (int t = 0; t < tokens; ++t) if (aatype[t] != GAP_AATYPE) coveredChain.insert(batch.asymId[t]);
         for (int t = 0; t < tokens; ++t) if (!coveredChain.count(batch.asymId[t])) aatype[t] = 0;
       }
-      if (D.chaiTemplates || D.templateGapWhereNoAtoms)
+      if (D.templateGapWhereNoAtoms)
         for (int t = 0; t < tokens; ++t) {
           bool any = false;
           for (int a = 0; a < batch.dense; ++a) if (slot.atomMask[(size_t)t * batch.dense + a] > 0) { any = true; break; }
@@ -418,13 +437,12 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       E.t(q + ".unitVector", g.unitVector);
       E.t(q + ".backboneMask2d", g.backboneMask2d);
       if (D.chaiTemplates) {
-        // chai-1 masks each template's stack output by template_mask_i & template_mask_j (its trunk: template_input_masks
-        // & token_pair_mask), template_mask = restype != gap - a resolved, aligned residue, the CB or not, and NO chain
-        // term (the same-chain factor is only in its mask FEATURES). Resolved = has atoms here, as chai's own hit
-        // sequence leaves the unresolved residues out.
-        const auto coverage = coverageOf(slots[p.slot].slot, tokens);
+        // Chai's trunk mask is outer(non-GAP), including cross-chain pairs.
+        // Same-chain masks remain on the geometry features above.
+        const auto coverage = coverageOf(slots[p.slot].slot, tokens, true);
         std::vector<float> mask(pairs);
-        for (int i = 0; i < tokens; ++i) for (int j = 0; j < tokens; ++j) mask[(size_t)i * tokens + j] = coverage[i] * coverage[j];
+        for (int i = 0; i < tokens; ++i) for (int j = 0; j < tokens; ++j)
+          mask[(size_t)i * tokens + j] = coverage[i] * coverage[j];
         E.t(q + ".coverageMask2d", mask);
       }
     }
@@ -433,7 +451,11 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   // the template term's divisor: AF3 divides by every slot; chai-1 and boltz2 by the templates they have (boltz2's
   // template_mask.any(...).sum().clamp(min=1), its empty slots weighed zero) - by four, boltz2's one template reached the
   // trunk at a quarter of native's amplitude (export-model.mjs)
-  E.m("template.templates", D.chaiTemplates || D.templateVisibilityByCoverage ? std::max(1, std::min(N_TEMPLATES, (int)slots.size())) : N_TEMPLATES);
+  int nonnull = 0;
+  if (D.chaiTemplates) for (const auto& sm : slots)
+    nonnull += std::any_of(sm.slot.aatype.begin(), sm.slot.aatype.end(), [](int a) { return a != GAP_AATYPE; });
+  E.m("template.templates", D.chaiTemplates ? std::max(1, nonnull)
+      : D.templateVisibilityByCoverage ? std::max(1, std::min(N_TEMPLATES, (int)slots.size())) : N_TEMPLATES);
   E.m("template.featureWidth", width);
   E.flag("template.outerResidual", D.templateStackOuterResidual);
 }
@@ -445,6 +467,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::string familyName = args.option("family");
   if (familyName.empty()) throw std::runtime_error("--family=<model> names the dialect (a native export reads no manifest)");
   const FamilyFlags& D = familyFor(familyName);
+  const std::string familyIs = D.base.empty() ? D.name : D.base;
 
   std::string sequence = args.option("sequence");
   bool haveJob = !args.option("job").empty();
@@ -702,12 +725,17 @@ inline Af3Export exportAf3(const Args& args) {
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
+  // CCD ligand caps retain explicit links in every Protenix-derived family.
+  o.ccdLigandBackboneBonds = familyIs == "protenix2" || familyIs == "mol1" || familyIs == "opendde";
+  const bool af3Input = (D.base.empty() ? D.name : D.base) == "alphafold3";
+  o.declaredAtomizedBackboneBonds = af3Input;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;
   o.declaredBondLeavingAtoms = D.declaredBondLeavingAtoms; o.keepLigandLeavingAtoms = D.keepLigandLeavingAtoms;
   o.dnaGapMsa = D.dnaGapMsa; o.modifiedLeavingAtEnds = D.modifiedLeavingAtEnds;
   o.modifiedNucleotideKeepsOp3 = D.modifiedNucleotideKeepsOp3; o.modifiedProteinLetter = D.modifiedProteinLetter;
+  o.ccdRestype = familyIs == "protenix2" || familyIs == "mol1" || familyIs == "opendde";
   o.unresolvedLeavingAtoms = D.unresolvedLeavingAtoms; o.ligandMsaUnk = D.ligandMsaUnk;
   o.atomizeLigandBonded = D.atomizeLigandBonded; o.declaredBondCharge = D.declaredBondCharge;
   o.proteinOnlyMsa = D.proteinOnlyMsa; o.zeroDeletions = D.zeroDeletions; o.profileOverAllRows = D.profileOverAllRows;
@@ -717,7 +745,8 @@ inline Af3Export exportAf3(const Args& args) {
   o.atomizedUnknownMsa = D.atomizedUnknownMsa; o.atomizedBackboneBonds = D.atomizedBackboneBonds;
   o.modifiedAsOneToken = D.modifiedAsOneToken;
   o.terminalAtoms = D.dropTerminalAtoms == 1 ? 1 : D.dropTerminalAtoms == 2 ? 2 : 0;
-  o.duplicateQueryRow = D.dedupeSelfMsa == 0; o.queryOnce = D.dedupeSelfMsa == 1;
+  // AF3's empty/query-only alignment contains one query, not two copies.
+  o.duplicateQueryRow = D.dedupeSelfMsa == 0 && !af3Input; o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
   for (auto& k : msaColumnKinds) if (k != "protein") o.msaCoversNucleic = true;
   Batch batch = featuriseProtein(sequence, o);
@@ -725,7 +754,6 @@ inline Af3Export exportAf3(const Args& args) {
   // one, its own profile, single-sequence context and row deduplication (chai_msa.h)
   // Boltz-2 (and IntelliFold-2, its fork): their own MSA rows - and Boltz-2's per-cell msa_paired - as genuine Boltz-2 and
   // IntelliFold build them (boltz_pool.h)
-  const std::string familyIs = D.base.empty() ? D.name : D.base;   // (a variant's MSA is its family's - variants.h)
   const bool if2Msa = familyIs == "intellifold2";
   if ((familyIs == "boltz2" || if2Msa) && alignment.present) {
     auto seqs = splitOn(sequence, ':');
