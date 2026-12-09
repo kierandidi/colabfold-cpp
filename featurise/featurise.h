@@ -43,6 +43,7 @@ struct FeaturiseOptions {
   bool rawLastConformer = false;
   int declaredPolymerBonds = 0;
   bool ccdLigandBackboneBonds = false;            // mol1: a CCD ligand cap in a polymer chain still has explicit bonds
+  bool declaredAtomizedBackboneBonds = false;    // AF3: explicit modified-residue backbone links remain directed
   bool ccdUnknownResidue = false;                 // openbind0: an unknown amino acid as the CCD's UNK
   bool declaredBondFeature = false;               // chai1: every declared bond, [from][to], in declaredBondMatrix
   bool chaiConformers = false;                    // chai1: standard residues on chai-lab's conformers
@@ -718,6 +719,19 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     return !kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
            kind.find("DNA") == std::string::npos && kind.find("RNA") == std::string::npos;
   };
+  auto isAtomizedPolymerEnd = [&](const BondEnd& e) {
+    if (isLigandEnd(e)) return false;
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    // AF3 represents standard residues (including MSE) with one token. An
+    // explicit modification annotation does not change that classification.
+    static const std::set<std::string> peptide = {"ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
+      "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL", "UNK", "MSE"};
+    static const std::set<std::string> nucleic = {"A", "C", "G", "U", "DA", "DC", "DG", "DT", "N", "DN"};
+    for (auto& s : b.modifiedSpans) if (s.residue == global && !s.oneToken && !s.standard)
+      return !(kinds[e.asym] == "protein" ? peptide : nucleic).count(s.code);
+    return false;
+  };
   for (size_t i = 0; i < o.bonds.size(); ++i) {
     std::string where = "bond " + std::to_string(i + 1);
     const BondEnd &f = o.bonds[i].from, &t = o.bonds[i].to;
@@ -733,6 +747,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     // Mol1's CCD ligand classification includes caps such as ACE, even when the
     // input places them in a protein chain and names their link C -> N.
     else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
+    else if (o.declaredAtomizedBackboneBonds && linearPolymerBackbone(f, t) &&
+             (isAtomizedPolymerEnd(f) || isAtomizedPolymerEnd(t))) added = false;
     // Explicit side-chain/ring/inter-chain crosslinks are input constraints,
     // including disulfides between adjacent residues. Keep ordinary backbone
     // rules below unchanged. Chai already carries these in its dedicated matrix.
