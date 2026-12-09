@@ -425,27 +425,37 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
   std::set<std::string> distinct;
   for (auto& [i, s] : seqs) distinct.insert(s);
   bool heteromeric = distinct.size() > 1;
-  bool pairedGiven = heteromeric;
-  for (int i : protein) pairedGiven = pairedGiven && info[i].chain.hasPaired && !info[i].chain.pairedMsa.empty();
+  int pairedChains = 0;
+  for (int i : protein) if (info[i].chain.hasPaired && !info[i].chain.pairedMsa.empty()) ++pairedChains;
+  if (pairedChains && !heteromeric)
+    throw std::runtime_error("BioEmu2 paired MSAs require a heteromer; use unpaired MSAs for monomers and homomers");
+  if (pairedChains && pairedChains != (int)protein.size())
+    throw std::runtime_error("BioEmu2 paired MSAs must be supplied for every protein chain");
+  bool pairedGiven = heteromeric && pairedChains > 0;
+  std::map<int, std::vector<std::string>> unpaired;
+  for (int i : protein) {
+    auto rows = unpairedRows(i);
+    if ((int)rows.size() > maxSeqs) rows.resize(maxSeqs);
+    unpaired[i] = rows;
+  }
   int nChains = (int)info.size();
   std::map<int, std::vector<Row>> msas;
   std::vector<std::vector<int>> pairing, isPaired;
   auto all = [&](int v) { return std::vector<int>(nChains, v); };
   if (pairedGiven) {
-    std::map<int, std::vector<std::string>> pairedRows, unpaired;
-    int depth = maxSeqs - 1;
+    std::map<int, std::vector<std::string>> pairedRows;
+    int suppliedDepth = -1;
     for (int i : protein) {
       auto rows = a3mRows(info[i].chain.pairedMsa);
-      if ((int)rows.size() > MAX_PAIRED_SEQS + 1) rows.resize(MAX_PAIRED_SEQS + 1);
-      std::vector<std::string> kept;
-      for (size_t k = 1; k < rows.size(); ++k) if (!noGaps(rows[k]).empty()) kept.push_back(rows[k]);
-      if ((int)kept.size() > MAX_PAIRED_SEQS) kept.resize(MAX_PAIRED_SEQS);
-      pairedRows[i] = kept;
-      auto u = unpairedRows(i);
-      if ((int)u.size() > maxSeqs) u.resize(maxSeqs);
-      unpaired[i] = u;
+      if (rows.empty() || queryOf(rows[0]) != upper(seqs[i]))
+        throw std::runtime_error("Paired MSA query of chain " + info[i].chain.id + " is not its sequence");
+      rows.erase(rows.begin());
+      if (suppliedDepth >= 0 && suppliedDepth != (int)rows.size())
+        throw std::runtime_error("BioEmu2 paired MSAs must have equal row counts; use gap rows for absent partners");
+      suppliedDepth = (int)rows.size();
+      pairedRows[i] = rows;
     }
-    for (int i : protein) depth = std::min(depth, (int)pairedRows[i].size());
+    int depth = std::min({suppliedDepth, MAX_PAIRED_SEQS, maxSeqs - 1});
     for (int i : protein) {
       std::vector<std::string> combined = {seqs[i]};
       for (int k = 0; k < depth; ++k) combined.push_back(pairedRows[i][k]);
@@ -459,7 +469,12 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
     isPaired.push_back(all(1));
     for (int k = 1; k <= depth; ++k) {
       std::vector<int> p(nChains), q(nChains);
-      for (int c = 0; c < nChains; ++c) { p[c] = isProtein(c) ? k : -1; q[c] = isProtein(c) ? 1 : 0; }
+      int present = 0;
+      for (int c : protein) if (!queryOf(pairedRows[c][k - 1]).empty()) ++present;
+      for (int c = 0; c < nChains; ++c) {
+        p[c] = isProtein(c) ? k : -1;
+        q[c] = isProtein(c) && present > 1 && !queryOf(pairedRows[c][k - 1]).empty() ? 1 : 0;
+      }
       pairing.push_back(p);
       isPaired.push_back(q);
     }
@@ -478,12 +493,12 @@ inline void msaFeatures(Features& F, const std::vector<detail::ChainInfo>& info,
     }
   } else {
     for (int i : protein) {
-      auto rows = unpairedRows(i);
-      if ((int)rows.size() > maxSeqs) rows.resize(maxSeqs);
-      msas[i] = encodeRows(rows);
+      msas[i] = encodeRows(unpaired[i]);
     }
     bool homomeric = distinct.size() == 1 && protein.size() > 1;
-    if (heteromeric) {
+    bool sharedHomomerMsa = homomeric;
+    for (int i : protein) sharedHomomerMsa = sharedHomomerMsa && unpaired[i] == unpaired[protein[0]];
+    if (protein.size() > 1 && !sharedHomomerMsa) {
       // Independent alignments are not positionally paired. Preserve their
       // rows with gaps on other chains, including query-only partner chains.
       pairing.push_back(all(0));
