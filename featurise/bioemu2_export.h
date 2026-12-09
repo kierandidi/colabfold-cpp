@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "bioemu2_features.h"
+#include "af3_export.h"
 #include "inchi_order.h"   // (BioEmu2's SMILES ligand: the InChI round trip)
 #include "bioemu2_steering.h"
 #include "entries.h"
@@ -301,6 +302,26 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
   }
   bioemu2::Features F = bioemu2::featurise(job, ccd, mode, contactsPath.empty() ? nullptr : &contacts, smiles, maxMsa);
   const int T = F.tokens, N = F.atomsPadded;
+  const auto numbering = readResidueNumbering(args);
+  std::map<std::string, int> polymerAsym;
+  int polymer = 0;
+  for (auto& chain : job.chains)
+    if (chain.kind == "protein" || chain.kind == "rna" || chain.kind == "dna") polymerAsym[chain.id] = ++polymer;
+  auto outputResidue = [&](const std::string& chain, int residue) {
+    auto c = polymerAsym.find(chain);
+    if (c == polymerAsym.end()) return residue;
+    auto n = numbering.output.find(c->second);
+    return n == numbering.output.end() ? residue : n->second.at(residue - 1);
+  };
+  // Preserve the original chain origin; only explicit within-chain gaps affect positions.
+  for (size_t atom = 0; atom < F.atomKeys.size(); ++atom) {
+    const auto& [chain, residue, name] = F.atomKeys[atom];
+    auto c = polymerAsym.find(chain);
+    if (c == polymerAsym.end()) continue;
+    auto n = numbering.model.find(c->second);
+    if (n != numbering.model.end())
+      F.ints["residue_index"][F.tokenIdxAtAtom[atom]] = F.residueIdx[atom] + n->second.at(residue - 1) - residue;
+  }
 
   std::string propagateFrom = args.option("propagate-from");
   double propagationSteps = std::strtod(args.option("propagation-steps", "1").c_str(), nullptr);
@@ -389,6 +410,8 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
   std::vector<int> outTokens;
   std::vector<std::string> tokenChainIds;
   std::vector<int> tokenResIds;
+  std::string atomMetadata;
+  std::map<std::tuple<std::string, int, std::string>, int> atomOrder;
   int serial = 1;
   for (size_t c = 0; c < chainOrder.size(); ++c) {
     const std::string& id = chainOrder[c];
@@ -402,7 +425,7 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
       int residue = std::get<1>(F.atomKeys[atom]);
       const std::string& name = std::get<2>(F.atomKeys[atom]);
       int token = F.tokenIdxAtAtom[atom];
-      if (token != lastToken) { outTokens.push_back(token); tokenChainIds.push_back(id); tokenResIds.push_back(residue); lastToken = token; }
+      if (token != lastToken) { outTokens.push_back(token); tokenChainIds.push_back(id); tokenResIds.push_back(outputResidue(id, residue)); lastToken = token; }
       bool het = !polymer || modified.count(residue);
       std::string resName = F.labels[atom];
       if (!het && (chain.kind == "dna" || chain.kind == "rna") && resName != "UNK") resName = bxPadStart(resName, 3);
@@ -411,8 +434,12 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
       std::string symbol = element.size() == 1 ? element : element.substr(0, 1) + [&] {
         std::string r = element.substr(1); for (auto& ch : r) ch = (char)std::tolower((unsigned char)ch); return r; }();
       std::string field = name.size() < 4 && symbol.size() == 1 ? bxPadEnd(" " + name, 4) : bxPadEnd(name, 4).substr(0, 4);
+      atomOrder[F.atomKeys[atom]] = (int)atomOrder.size();
+      atomMetadata += (atomMetadata.empty() ? "" : ",") + std::string("[") + std::to_string(atom) + "," + jsonQuote(id)
+        + "," + std::to_string(outputResidue(id, residue)) + "," + jsonQuote(resName) + "," + jsonQuote(name)
+        + "," + jsonQuote(upper(symbol)) + "," + std::to_string(F.molType[atom] + 1) + "," + (het ? "1" : "0") + "]";
       pdb += std::string(het ? "HETATM" : "ATOM  ") + bxPadStart(std::to_string(serial % 100000), 5) + " " + field + " "
-           + bxPadStart(resName.substr(0, 3), 3) + " " + letter + bxPadStart(std::to_string(residue), 4) + "    "
+           + bxPadStart(resName.substr(0, 3), 3) + " " + letter + bxPadStart(std::to_string(outputResidue(id, residue)), 4) + "    "
            + bxPadStart(fixed3(std::floor(atom / 1000.0)), 8) + bxPadStart(fixed3(atom % 1000), 8) + bxPadStart(fixed3(0), 8)
            + "  1.00  0.00          " + bxPadStart(upper(symbol), 2) + "\n";
       serial += 1;
@@ -428,7 +455,7 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     auto letter = [&](const std::string& id) { auto it = letterOf.find(id); return it == letterOf.end() ? id : it->second; };
     std::vector<std::pair<LinkEnd, LinkEnd>> bonds;
     for (auto& [a, b] : job.bonds)
-      bonds.push_back({LinkEnd{letter(a.chain), a.residue, a.atom}, LinkEnd{letter(b.chain), b.residue, b.atom}});
+      bonds.push_back({LinkEnd{letter(a.chain), outputResidue(a.chain, a.residue), a.atom}, LinkEnd{letter(b.chain), outputResidue(b.chain, b.residue), b.atom}});
     std::vector<std::string> records;
     for (size_t at = 0; at < pdb.size();) {
       size_t end = pdb.find('\n', at);
@@ -446,6 +473,14 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
   for (size_t i = 0; i < tokenChainIds.size(); ++i) conf += (i ? "," : "") + jsonQuote(tokenChainIds[i]);
   conf += "],\"token_res_ids\":[";
   for (size_t i = 0; i < tokenResIds.size(); ++i) conf += (i ? "," : "") + std::to_string(tokenResIds[i]);
+  conf += "],\"atoms\":[" + atomMetadata + "],\"bonds\":[";
+  bool firstBond = true;
+  for (auto& [a, b] : job.bonds) {
+    auto ai = atomOrder.find({a.chain, a.residue, a.atom}), bi = atomOrder.find({b.chain, b.residue, b.atom});
+    if (ai == atomOrder.end() || bi == atomOrder.end()) throw std::runtime_error("Output bond references a missing atom");
+    conf += std::string(firstBond ? "" : ",") + "[" + std::to_string(ai->second) + "," + std::to_string(bi->second) + "]";
+    firstBond = false;
+  }
   out.confidence = conf + "]}";
   out.said = std::to_string(T) + " tokens, " + std::to_string(F.atoms) + " atoms (" + std::to_string(N) + " padded), "
            + std::to_string(S) + " MSA rows, " + mode

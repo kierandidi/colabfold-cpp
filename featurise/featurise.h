@@ -38,6 +38,9 @@ struct FeaturiseOptions {
   struct Mod { int chain; int position; Component component; };
   std::vector<Mod> modifications;
   std::vector<DeclaredBond> bonds;
+  // Annotated topology only: known SINGLE covalent edges, aligned to bonds.
+  // The full graph remains available to leaving-atom and output consumers.
+  std::vector<bool> topologySingleBonds;
   // AF3 leaving-group counts only; empty means all declared bonds are covalent.
   // Keep the full graph and the SINGLE-only topology projection independent.
   std::vector<bool> covalentLeavingBonds;
@@ -97,6 +100,7 @@ struct Batch {
   // 16384 rows, drawn from afresh every trunk pass (msa_draw.h), and a backend widens the rows a pass reads
   std::vector<int8_t> msa; std::vector<uint8_t> msaMask, deletionMatrix;
   std::vector<int> residueIndex, tokenIndex, asymId, entityId, symId; std::vector<float> seqMask;
+  std::vector<int> outputAsymId;                  // original chains, before RF3 groups covalent components into model units
   std::vector<float> refPos, refMask, predDenseAtomMask; std::vector<int> refElement; std::vector<float> refCharge;
   std::vector<int> refAtomNameChars, refSpaceUid, displayAtomNameChars;
   bool hasBonds = false; std::vector<float> bondMatrix, bondOrderMatrix;
@@ -661,6 +665,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     ligandToken += (int)ligand.atoms.size();
   }
 
+  b.outputAsymId = b.asymId;
   struct Group { int base; const std::vector<CompBond>* bonds; };
   std::vector<Group> bondedGroups;
   for (auto& span : b.modifiedSpans) if (!span.oneToken) bondedGroups.push_back({span.from, &span.bonds});
@@ -716,10 +721,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   struct Resolved { int from, to, order; bool bothWays; };
   std::vector<Resolved> declared;
   auto isLigandEnd = [&](const BondEnd& e) { return e.asym >= chainCount; };
-  auto isModifiedEnd = [&](const BondEnd& e) {
+  auto isModifiedEnd = [&](const BondEnd& e, bool includeStandard = false) {
     int global = e.residue - 1;
     for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
-    for (auto& s : b.modifiedSpans) if (s.residue == global && !s.standard) return true;   // (rf3's atomised standard one is not)
+    for (auto& s : b.modifiedSpans) if (s.residue == global && (includeStandard || !s.standard)) return true;   // (rf3's atomised standard one is not)
     return false;
   };
   auto linearPolymerBackbone = [&](const BondEnd& a, const BondEnd& c) {
@@ -755,9 +760,17 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     std::string where = "bond " + std::to_string(i + 1);
     const BondEnd &f = o.bonds[i].from, &t = o.bonds[i].to;
     const int from = tokenOfEndpoint(f, where + " from"), to = tokenOfEndpoint(t, where + " to");
+    // Ordinary sequence connectivity is not an added Chai/Boltz restraint.
+    // Only annotated topology opts in; explicit JSON restraints are retained.
+    const bool implicitPeptide = i < o.topologySingleBonds.size() && o.topologySingleBonds[i] &&
+          !isLigandEnd(f) && !isLigandEnd(t) && kinds[f.asym] == "protein" &&
+          linearPolymerBackbone(f, t) && !isModifiedEnd(f, true) && !isModifiedEnd(t, true) &&
+          f.residue <= (int)chains[f.asym].size() && t.residue <= (int)chains[t.asym].size() &&
+          std::string("ARNDCQEGHILKMFPSTWYV").find(chains[f.asym][f.residue - 1]) != std::string::npos &&
+          std::string("ARNDCQEGHILKMFPSTWYV").find(chains[t.asym][t.residue - 1]) != std::string::npos;
     if (o.declaredBondFeature) {
       if (b.declaredBondMatrix.empty()) b.declaredBondMatrix.assign((size_t)tokens * tokens, 0);
-      b.declaredBondMatrix[(size_t)from * tokens + to] = 1;
+      if (!implicitPeptide) b.declaredBondMatrix[(size_t)from * tokens + to] = 1;
     }
     const bool fl = isLigandEnd(f), tl = isLigandEnd(t);
     bool added;
@@ -778,7 +791,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     // AF3 excludes crosslinks involving canonical polymer tokens; its atomized
     // endpoint and directed atomized-backbone rules above remain separate.
     else if (!o.declaredBondFeature && !o.declaredAtomizedBackboneBonds && !linearPolymerBackbone(f, t)) added = true;
-    else if (o.declaredPolymerBonds == 1) added = true;
+    else if (o.declaredPolymerBonds == 1 && !implicitPeptide) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)
     else continue;

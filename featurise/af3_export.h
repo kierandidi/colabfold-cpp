@@ -110,7 +110,7 @@ struct Af3Export {
 struct SearchState { bool searched = false; search::Hits hits; std::vector<int> proteinAt; };
 
 struct TemplatePart { std::string text; bool hasChain = false; std::string chain; int queryChain = 0; std::string label;
-                      bool hasMapping = false; std::vector<std::pair<int, int>> mapping; };
+                      bool hasMapping = false, coordinateTarget = false; std::vector<std::pair<int, int>> mapping; };
 // opendde_v2 (variants.h unknownMasked): OpenDDE 2.0.0's masked positions - a protein, RNA or DNA token whose residue
 // is the unknown one (UNK 20, N/DN 30), not a ligand's or a modified residue's (data/inference/featurizer.py)
 inline std::vector<int> unknownMaskedTokens(const Batch& b) {
@@ -178,6 +178,8 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     if (D.rosettafold3TemplateFeatures) o.atomizedCenters = &batch.modifiedSpans;
     o.policy.modified = D.templateModified; o.policy.altlocFirst = D.templateAltlocFirst;
     o.policy.seqres = D.name == "alphafold3";   // (AF3 reads a template chain's whole sequence: an unresolved residue keeps its restype)
+    // Authored coordinates bypass search-hit rewriting; OpenBind's restype policy is model-facing.
+    if (p.coordinateTarget && o.policy.modified != 3) o.policy.modified = 0;
     Built b = buildTemplate(o);
     if (b.dropped) {
       out.said.push_back("template " + std::to_string(k) + ": " + p.label + " dropped (this model reads no hit with a modified residue)");
@@ -235,6 +237,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       for (auto& t : list) {
         TemplatePart p;
         p.text = t.text; p.queryChain = t.chain; p.label = t.label; p.hasMapping = t.hasMapping; p.mapping = t.mapping;
+        p.coordinateTarget = t.coordinateTarget;
         parts.push_back(p);
       }
       extra.push_back(parts);
@@ -461,6 +464,67 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   E.flag("template.outerResidual", D.templateStackOuterResidual);
 }
 
+using ResidueNumbers = std::map<int, std::vector<int>>;
+
+// Model positions and authored output labels are separate. JSON bonds/templates
+// always address sequence positions; the shared adapter supplies topology-aware
+// model positions without making author-label gaps imply missing residues.
+inline ResidueNumbers residueNumbers(const Json& job, const std::string& field) {
+  const Json* numbering = job.get(field);
+  if (Json::absent(numbering)) return {};
+  if (!numbering->isObject()) throw std::runtime_error(field + " must map chain IDs to residue numbers");
+  std::map<int, std::vector<int>> byAsym;
+  int asym = 0;
+  for (auto& entry : job.get("sequences")->a) {
+    const auto& kind = entry.o.at(0).first;
+    if (kind != "protein" && kind != "rna" && kind != "dna") continue;
+    const auto& body = entry.o.at(0).second;
+    const Json* id = body.get("id");
+    std::vector<Json> ids = id->isArray() ? id->a : std::vector<Json>{*id};
+    for (auto& chain : ids) {
+      ++asym;
+      const Json* values = numbering->get(chain.s);
+      if (!values) continue;
+      if (!values->isArray() || values->a.size() != body.get("sequence")->s.size())
+        throw std::runtime_error(field + " length differs from sequence for " + chain.s);
+      auto& numbers = byAsym[asym];
+      for (auto& value : values->a) {
+        if (!value.isNumber() || !jsIsInteger(value.n) || value.n < 1 || value.n > 9999
+            || (!numbers.empty() && value.n <= numbers.back()))
+          throw std::runtime_error(field + " must contain increasing integers in 1..9999");
+        numbers.push_back((int)value.n);
+      }
+    }
+  }
+  return byAsym;
+}
+
+struct ResidueNumbering { ResidueNumbers model, output; };
+
+inline ResidueNumbering readResidueNumbering(const Args& args) {
+  if (args.option("job").empty()) return {};
+  Json document = parseJson(readFile(args.option("job")));
+  const Json& job = document.isArray() ? document.a.at(0) : document;
+  return {residueNumbers(job, "modelResidueNumbering"), residueNumbers(job, "residueNumbering")};
+}
+
+inline std::vector<int> numberedResidues(const Batch& batch, const ResidueNumbers& byAsym) {
+  auto numbers = batch.residueIndex;
+  for (int t = 0; t < batch.tokens; ++t) {
+    auto it = byAsym.find(batch.outputAsymId.empty() ? batch.asymId[t] : batch.outputAsymId[t]);
+    if (it != byAsym.end()) numbers[t] = it->second.at(batch.residueIndex[t] - 1);
+  }
+  return numbers;
+}
+
+inline void applyOutputResidueNumbering(Batch& batch, Expanded& request, const ResidueNumbers& byAsym) {
+  batch.residueIndex = numberedResidues(batch, byAsym);
+  for (auto& bond : request.bonds) for (auto* end : {&bond.from, &bond.to}) {
+    auto it = byAsym.find(end->asym + 1);
+    if (it != byAsym.end()) end->residue = it->second.at(end->residue - 1);
+  }
+}
+
 inline Af3Export exportAf3(const Args& args) {
   Af3Export out;
   Entries& E = out.entries;
@@ -474,6 +538,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::string sequence = args.option("sequence");
   bool haveJob = !args.option("job").empty();
   Expanded request;
+  std::vector<bool> topologySingleBonds;
   std::vector<bool> covalentLeavingBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
@@ -510,6 +575,25 @@ inline Af3Export exportAf3(const Args& args) {
           covalentLeavingBonds.push_back(type.s == "covale");
         }
       }
+      // This private transport flag is supplied by the annotated-CIF bridge.
+      // Public JSON bonds, even explicit SINGLE peptides, remain restraints.
+      const Json* topology = first ? first->get("_bondsAreTopology") : nullptr;
+      if (!Json::absent(topology)) {
+        if (topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
+        if (topology->b) {
+          const Json* pairs = first->get("bondedAtomPairs");
+          const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
+          const Json* orders = first->get("bondedAtomOrders");
+          const Json* types = first->get("bondedAtomTypes");
+          for (const auto* values : {orders, types})
+            if (!Json::absent(values) && (!values->isArray() || values->a.size() != count))
+              throw std::runtime_error("Topology bond metadata must match bondedAtomPairs");
+          topologySingleBonds.assign(count, false);
+          for (size_t i = 0; i < count; ++i)
+            topologySingleBonds[i] = !Json::absent(orders) && orders->a[i].isString() && orders->a[i].s == "sing" &&
+                (Json::absent(types) || (types->a[i].isString() && types->a[i].s == "covale"));
+        }
+      }
     }
     for (double s : seeds) if (!jsIsInteger(s) || s < 0) throw std::runtime_error("modelSeeds: " + jsNumber(s) + " is not a seed");
     for (auto& note : job.notes) {
@@ -528,6 +612,8 @@ inline Af3Export exportAf3(const Args& args) {
       // Explicit pairs precede generated crosslink bonds, which are covalent.
       covalentLeavingBonds.resize(request.bonds.size(), true);
     }
+    if (topologySingleBonds.size() > request.bonds.size())
+      throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
     if (!job.userCcd.empty()) components.addUserCcd(job.userCcd);
     sequence = request.sequence;
     if (job.hasAlignments) {
@@ -684,6 +770,7 @@ inline Af3Export exportAf3(const Args& args) {
     for (size_t i = 0; i < request.chainKinds.size(); ++i) k += (i ? "," : "") + request.chainKinds[i];
     kinds = k;
     o.bonds = request.bonds;
+    o.topologySingleBonds = topologySingleBonds;
     o.covalentLeavingBonds = covalentLeavingBonds;
   }
   for (auto& code : splitNonEmpty(args.option("ligands"), ',')) o.ligands.push_back(components.get(code));
@@ -942,17 +1029,24 @@ inline Af3Export exportAf3(const Args& args) {
   const std::string stated = dialectRow(familyName).value("msaDepth");
   const std::string depth = stated.empty() ? "1024" : stated;
   batch.numMsa = jsParseFloat(args.option("max-msa", depth));
+  const auto numbering = readResidueNumbering(args);
+  const auto sequencePositions = batch.residueIndex;
+  batch.residueIndex = numberedResidues(batch, numbering.model);
   addBatch(E, batch, !D.chaiTokenEmbedding);
+  E.i("batch.outputAsymId", batch.outputAsymId);
   if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch);
   E.i("batch.contactClasses", af3ContactClasses(batch));
   if (D.structuralTokens) addStructural(E, batch);
   out.tokens = batch.tokens;
+  batch.residueIndex = sequencePositions;
 
   // the template slots (templates.h, each part by the page's buildTemplate), rf3's stereocentres, then the embedder's
   // passes - in the exporter's order
   std::vector<std::string> chains = splitOn(sequence, ':');
   addTemplates(out, args, batch, D, chains, jobTemplates, haveJob ? &request : nullptr, found);
   // (the job's declared bonds as LINK records, as export-model.mjs passes them to toPdb)
+  batch.asymId = batch.outputAsymId;
+  applyOutputResidueNumbering(batch, request, numbering.output);
   try { out.pdb = pdbTemplateText(batch, haveJob ? &request.bonds : nullptr); }
   catch (const std::exception& e) { out.said.push_back(std::string("no PDB template (") + e.what() + "); the native writer will name residues itself"); }
   for (auto& sp : batch.ligandSpans) out.components += std::to_string(sp.from) + " " + std::to_string(sp.count) + " " + sp.code + "\n";

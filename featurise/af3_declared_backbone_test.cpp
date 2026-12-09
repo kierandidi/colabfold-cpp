@@ -29,6 +29,7 @@ void check_covalent_leaving_atoms() {
       o.bonds = terminal ? std::vector<DeclaredBond>{{{0,1,true,"C"},{1,1,true,"N"}}}
                          : std::vector<DeclaredBond>{{{0,1,true,"N"},{1,1,true,"C"}}};
       if (kind > 1) o.covalentLeavingBonds = {kind == 2};
+      o.topologySingleBonds = {false}; // non-SINGLE and public bonds still react
     }
     const auto batch = featuriseProtein(terminal ? "X:X" : "A", o);
     const bool drops = kind == 1 || kind == 2;
@@ -171,5 +172,41 @@ int main() {
   single.duplicateQueryRow = false;
   auto unchanged = featuriseProtein("AA", single);
   assert(live.msa == unchanged.msa && live.msaMask == unchanged.msaMask && live.deletionMatrix == unchanged.deletionMatrix);
-  std::cout << "AF3 directed declared backbone and query-row controls passed\n";
+  for (bool chai : {true, false}) for (const auto& kind : {"peptide", "reversed", "cycle", "disulfide", "modified", "ligand"}) {
+    FeaturiseOptions explicitInput;
+    explicitInput.declaredBondFeature = chai;
+    explicitInput.declaredPolymerBonds = chai ? 0 : 1;
+    explicitInput.symmetriseBonds = !chai;
+    explicitInput.bonds = {{{0,1,true,"C"},{0,2,true,"N"}}};
+    std::string sequence = "CCC";
+    if (std::string(kind) == "reversed") std::swap(explicitInput.bonds[0].from, explicitInput.bonds[0].to);
+    if (std::string(kind) == "cycle") explicitInput.bonds = {{{0,3,true,"C"},{0,1,true,"N"}}};
+    if (std::string(kind) == "disulfide") explicitInput.bonds = {{{0,1,true,"SG"},{0,3,true,"SG"}}};
+    if (std::string(kind) == "modified") {
+      explicitInput.modifications = {{0,1,modified("SEP")}};
+      sequence = "XCC";
+    }
+    if (std::string(kind) == "ligand") {
+      explicitInput.ligands = {modified("LIG")};
+      explicitInput.bonds = {{{0,1,true,"C"},{1,1,true,"N"}}};
+    }
+    const auto baseline = featuriseProtein(sequence, explicitInput);
+    const auto& baselineMatrix = chai ? baseline.declaredBondMatrix : baseline.bondMatrix;
+    assert(std::count(baselineMatrix.begin(), baselineMatrix.end(), 1.f) == (chai ? 1 : 2));
+    for (bool knownSingle : {false, true}) {
+      auto topology = explicitInput;
+      topology.topologySingleBonds = {knownSingle}; // false also represents unknown/non-SINGLE order
+      const auto projected = featuriseProtein(sequence, topology);
+      const auto& projectedMatrix = chai ? projected.declaredBondMatrix : projected.bondMatrix;
+      const bool omitted = knownSingle && (std::string(kind) == "peptide" || std::string(kind) == "reversed");
+      if (omitted)
+        assert(std::count(projectedMatrix.begin(), projectedMatrix.end(), 1.f) == 0);
+      else assert(projectedMatrix == baselineMatrix);
+      assert(projected.refPos == baseline.refPos && projected.refMask == baseline.refMask);
+      if (chai) assert(projected.bondMatrix == baseline.bondMatrix);
+      assert(projected.residueIndex == baseline.residueIndex);
+      assert(topology.bonds.size() == explicitInput.bonds.size());
+    }
+  }
+  std::cout << "AF3 backbone, query-row and Chai/Boltz topology projection controls passed\n";
 }
