@@ -110,6 +110,7 @@ struct Batch {
 };
 
 inline void writeAtomName(std::vector<int>& target, int flat, const std::string& name, int element, bool elementNames) {
+  if (name.size() > 4) throw std::runtime_error("Atom name exceeds the native four-character limit: " + name);
   std::string text = name;
   if (elementNames) {
     const auto& s = elementSymbols();
