@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""CPU regression gate: authored labels must not change model features.
+
+Supply a job with the chemistry, MSAs and templates to exercise. No weights are
+needed for AF3-family exports; ESMFold2 needs --fold-bundle for CCD conformers.
+Example: python featurise/numbering_gate.py --job input.json --ccd components.cif
+"""
+
+import argparse
+import copy
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+
+def entries(path):
+    binary = (path / "model.bin").read_bytes()
+    result = {}
+    for line in (path / "model.idx").read_text().splitlines():
+        kind, name, *values = line.split()
+        if kind == "m":
+            result[name] = (kind, tuple(values))
+        else:
+            offset, size = map(int, values)
+            result[name] = (kind, binary[4 * offset:4 * (offset + size)])
+    return result
+
+
+def integers(features, name):
+    kind, data = features[name]
+    assert kind == "i", name
+    return struct.unpack("<" + "i" * (len(data) // 4), data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--job", type=Path, required=True)
+    parser.add_argument("--ccd", type=Path, required=True)
+    parser.add_argument("--featuriser-dir", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--family", default="af3")
+    parser.add_argument("--fold-bundle", type=Path)
+    args = parser.parse_args()
+    source = json.loads(args.job.read_text())
+    if isinstance(source, list):
+        source, = source
+    dense = {}
+    for entry in source["sequences"]:
+        kind, body = next(iter(entry.items()))
+        if kind not in ("protein", "dna", "rna"):
+            continue
+        ids = body["id"] if isinstance(body["id"], list) else [body["id"]]
+        for chain in ids:
+            dense[chain] = list(range(1, len(body["sequence"]) + 1))
+    assert dense, "The gate needs at least one polymer chain"
+    authored = {chain: [100 * (i + 1) + 3 * r for r in values]
+                for i, (chain, values) in enumerate(dense.items())}
+    assert max(max(v) for v in authored.values()) <= 9999
+    base = copy.deepcopy(source)
+    base["residueNumbering"] = dense
+    base["modelResidueNumbering"] = source.get("modelResidueNumbering") or dense
+    renumbered = copy.deepcopy(base)
+    renumbered["residueNumbering"] = authored
+
+    with tempfile.TemporaryDirectory(prefix="numbering-gate-") as temporary:
+        root = Path(temporary)
+
+        def export(job, label):
+            path = root / label
+            path.mkdir()
+            job_path = path / "job.json"
+            job_path.write_text(json.dumps(job))
+            port = "ef2" if args.fold_bundle else "af3"
+            command = [str(args.featuriser_dir.resolve() / f"{port}-featurise"), str(path),
+                       f"--job={job_path}", f"--ccd={args.ccd.resolve()}", "--seed=7"]
+            command += ([f"--fold-bundle={args.fold_bundle.resolve()}"] if args.fold_bundle
+                        else ["--no-weights", f"--family={args.family}"])
+            completed = subprocess.run(command, capture_output=True, text=True)
+            assert completed.returncode == 0, completed.stdout + completed.stderr
+            return path, entries(path)
+
+        original_path, original = export(base, "original")
+        changed_path, changed = export(renumbered, "renumbered")
+        assert original.keys() == changed.keys()
+        different = [name for name in original if original[name] != changed[name]]
+        assert not different, f"Authored labels changed model features: {different}"
+
+        # PDB atom identity and every explicit LINK must follow the authored labels.
+        def output_lines(path):
+            return (path / ("pdb.template" if args.fold_bundle else "template.pdb")).read_text().splitlines()
+
+        original_lines, changed_lines = output_lines(original_path), output_lines(changed_path)
+        assert len(original_lines) == len(changed_lines)
+        labels = {chr(65 + i): {old: new for old, new in zip(values, authored[chain])}
+                  for i, (chain, values) in enumerate(dense.items())}
+        atoms = links = 0
+        for left, right in zip(original_lines, changed_lines):
+            fields = [(21, 22, 26)] if left.startswith(("ATOM  ", "HETATM")) else (
+                [(21, 22, 26), (51, 52, 56)] if left.startswith("LINK  ") else [])
+            expected = left
+            for chain_at, start, stop in fields:
+                chain, number = left[chain_at], int(left[start:stop])
+                if chain in labels:
+                    expected = expected[:start] + f"{labels[chain][number]:4d}" + expected[stop:]
+            assert right == expected, (left, right, expected)
+            atoms += left.startswith(("ATOM  ", "HETATM"))
+            links += left.startswith("LINK  ")
+        assert atoms
+
+        # The default is dense sequence positions even with arbitrary output IDs.
+        default = copy.deepcopy(renumbered)
+        default.pop("modelResidueNumbering")
+        _, default_features = export(default, "default")
+        explicit_dense = copy.deepcopy(default)
+        explicit_dense["modelResidueNumbering"] = dense
+        _, dense_features = export(explicit_dense, "dense")
+        assert default_features == dense_features
+
+        # A true missing segment survives as an explicit model-position gap.
+        gap = copy.deepcopy(explicit_dense)
+        gap["modelResidueNumbering"] = {c: [r if r == 1 else r + 4 for r in v] for c, v in dense.items()}
+        _, gap_features = export(gap, "gap")
+        residue_key, chain_key = (("residue_index", "asym_id") if args.fold_bundle
+                                  else ("batch.residueIndex", "batch.asymId"))
+        zero = int(bool(args.fold_bundle))
+        model_maps = [base["modelResidueNumbering"].get(c, values) for c, values in dense.items()]
+        for sequence, position, chain in zip(integers(dense_features, residue_key),
+                                            integers(original, residue_key),
+                                            integers(original, chain_key)):
+            expected = (model_maps[chain + zero - 1][sequence + zero - 1] - zero
+                        if chain + zero <= len(dense) else sequence)
+            assert position == expected, (sequence, position, chain)
+        for before, after, chain in zip(integers(dense_features, residue_key),
+                                        integers(gap_features, residue_key),
+                                        integers(gap_features, chain_key)):
+            expected = before + (4 if chain + zero <= len(dense) and before + zero > 1 else 0)
+            assert after == expected, (before, after, chain)
+        allowed = {residue_key, "batch.features.residueIndex", "sbatch.residueIndex", "sbatch.features.residueIndex"}
+        unexpected = [k for k in gap_features if gap_features[k] != dense_features[k] and k not in allowed]
+        assert not unexpected, f"Model positions changed sequence-addressed features: {unexpected}"
+        print(json.dumps(dict(status="passed", features=len(original), output_atoms=atoms, output_links=links,
+                              family=args.family, esmfold2=bool(args.fold_bundle))))
+
+
+if __name__ == "__main__":
+    main()
