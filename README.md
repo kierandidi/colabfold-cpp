@@ -14,6 +14,23 @@ as a git subtree at `cpp/`, so there is one copy of it.
 Build it through a port: `bash build.sh featurise` in colabfold-cuda or colabfold-metal (g++ -std=c++17 -O2
 -ffp-contract=off, no other dependency).
 
+For annotated inputs, AF3-family and ESMFold2 job JSON may carry two separate
+chain-ID maps: `residueNumbering` controls authored output residue labels and
+`modelResidueNumbering` controls model positional features. Each value is an
+increasing list of positive residue numbers with one entry per sequence residue.
+Without a model map, positions are dense sequence indices. Templates, alignments
+and `bondedAtomPairs` always address sequence positions. The annotated-CIF adapter
+derives model positions from polymer bond topology, preserving real missing
+segments without interpreting arbitrary authored labels as sequence gaps.
+
+Run the CPU numbering regression with an annotated job containing the chemistry
+and conditioning to exercise:
+
+    python cpp/featurise/numbering_gate.py --job input.json --ccd components.cif --family af3
+
+Use `--fold-bundle PATH` instead of `--family` for ESMFold2. The gate verifies all
+numeric features, authored atom/LINK labels, dense defaults and explicit model gaps.
+
 ## Working on it from a port
 
 Edit `cpp/` in either port as usual, then send the change here and bring it into the other port:

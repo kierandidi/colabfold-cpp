@@ -98,7 +98,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   o.esmfold2Conformers = true;      // (every standard residue on biohub's ccd.pkl Computed conformer, raw)
   o.hasUnpairedFrom = false;
   Batch b = featuriseProtein(sequence, o);
-  applyResidueNumbering(b, request, args);
+  const auto numbering = readResidueNumbering(args);
   const int T = b.tokens, dense = b.dense, CLASSES = 33, UNKNOWN = 22;
   const int MOL_PROTEIN = 0, MOL_DNA = 1, MOL_RNA = 2, MOL_NONPOLYMER = 3;
   std::vector<int> molType(T, 0);
@@ -151,7 +151,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     inputIds[t] = molType[t] == MOL_PROTEIN && !atomised[t] ? id : 24;
   }
   auto zeroBase = [](const std::vector<int>& v) { std::vector<int> o(v.size()); for (size_t i = 0; i < v.size(); ++i) o[i] = v[i] - 1; return o; };
-  std::vector<int> residueIndex = zeroBase(b.residueIndex), tokenIndex = zeroBase(b.tokenIndex), asymId = zeroBase(b.asymId),
+  std::vector<int> residueIndex = zeroBase(numberedResidues(b, numbering.model)), tokenIndex = zeroBase(b.tokenIndex), asymId = zeroBase(b.asymId),
                    entityId = zeroBase(b.entityId), symId = zeroBase(b.symId);
   Entries& E = out.entries;
   E.i("residue_index", residueIndex); E.i("token_index", tokenIndex); E.i("asym_id", asymId);
@@ -367,7 +367,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     std::vector<int> tokenToRow(T, -1);
     for (int t = 0; t < T; ++t) {
       if (molType[t] != MOL_PROTEIN) continue;
-      auto key = std::make_pair(asymId[t], residueIndex[t]);
+      auto key = std::make_pair(asymId[t], b.residueIndex[t]);
       auto it = rowOfKey.find(key);
       int row;
       if (it == rowOfKey.end()) { row = (int)rows.size(); rowOfKey[key] = row; rows.push_back({inputIds[t], asymId[t]}); }
@@ -406,6 +406,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       positions[(size_t)slot * 3] = (float)(atom / 1000);
       positions[(size_t)slot * 3 + 1] = (float)(atom % 1000);
     }
+    applyOutputResidueNumbering(b, request, numbering.output);
     out.pdb = pdbText(b, positions, haveJob ? &request.bonds : nullptr);   // (export_input.mjs passes the job's bonds)
   }
   for (auto& sp : b.ligandSpans) out.components += std::to_string(sp.from) + " " + std::to_string(sp.count) + " " + sp.code + "\n";
