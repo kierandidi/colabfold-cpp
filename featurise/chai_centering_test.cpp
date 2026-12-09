@@ -25,21 +25,19 @@ void centered(const Batch& b, int token) {
 }
 
 int main() {
-  // Alignment membership survives missing coordinates and cross-chain merging.
+  // An aligned residue without recognized coordinates must not cover a token.
   TemplateSlot firstTemplate, secondTemplate;
   firstTemplate.aatype = {0, 0, GAP_AATYPE}; secondTemplate.aatype = {GAP_AATYPE, GAP_AATYPE, 0};
   for (auto* slot : {&firstTemplate, &secondTemplate}) {
     slot->atomMask.assign(3 * NUM_DENSE, 0);
     slot->atomPositions.assign(3 * NUM_DENSE * 3, 0);
   }
-  firstTemplate.atomMask[0] = 1;  // firstTemplate token has N; secondTemplate is aligned but coordinate-free
+  firstTemplate.atomMask[0] = 1;
   secondTemplate.atomMask[2 * NUM_DENSE] = 1;
-  auto aligned = mergeTemplateSlots({firstTemplate, secondTemplate}, true);
-  assert((aligned.aatype == std::vector<int>{0, 0, 0}));
-  assert((coverageOf(aligned, 3, true) == std::vector<float>{1, 1, 1}));
-  auto legacy = mergeTemplateSlots({firstTemplate, secondTemplate});
-  assert(legacy.aatype[1] == GAP_AATYPE);  // other dialects retain their convention
-  assert((coverageOf(aligned, 3) == std::vector<float>{1, 0, 1}));
+  auto merged = mergeTemplateSlots({firstTemplate, secondTemplate});
+  assert((merged.aatype == std::vector<int>{0, GAP_AATYPE, 0}));
+  assert((coverageOf(firstTemplate, 3) == std::vector<float>{1, 0, 0}));
+  assert((coverageOf(merged, 3) == std::vector<float>{1, 0, 1}));
 
   Component ligand; ligand.code = "CUSTOM";
   CompAtom first; first.name = "C1"; first.element = 6; first.x = 10; first.y = 20; first.z = 30;
