@@ -13,9 +13,12 @@
 // C 1.76, O 1.4, every other heavy atom 1.8), float arithmetic, and the residue's total rounded to
 // an integer before it is divided by the residue's maximum (Sander & Rost 1994).
 #pragma once
+#include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
