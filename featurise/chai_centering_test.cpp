@@ -1,0 +1,53 @@
+// c++ -std=c++17 -O2 -ffp-contract=off -pthread featurise/chai_centering_test.cpp -ldl -o /tmp/chai_centering_test
+#include "featurise.h"
+#include <cassert>
+#include <iostream>
+
+using namespace lf;
+
+std::array<double, 3> centroid(const Batch& b, int token) {
+  std::array<double, 3> sum{};
+  int count = 0;
+  const int uid = b.refSpaceUid[token * DENSE];
+  for (int slot = 0; slot < b.tokens * DENSE; ++slot) {
+    if (!b.refMask[slot] || b.refSpaceUid[slot] != uid) continue;
+    for (int axis = 0; axis < 3; ++axis) sum[axis] += b.refPos[slot * 3 + axis];
+    ++count;
+  }
+  assert(count > 0);
+  for (auto& value : sum) value /= count;
+  return sum;
+}
+
+void centered(const Batch& b, int token) {
+  for (auto value : centroid(b, token)) assert(std::abs(value) < 1e-6);
+}
+
+int main() {
+  Component ligand; ligand.code = "CUSTOM";
+  CompAtom first; first.name = "C1"; first.element = 6; first.x = 10; first.y = 20; first.z = 30;
+  CompAtom second = first; second.name = "C2"; second.x = 12;
+  ligand.atoms = {first, second};
+  FeaturiseOptions options; options.terminalAtoms = 1; options.ligands = {ligand};
+  auto raw = featuriseProtein("A", options);
+  assert(centroid(raw, raw.ligandSpans[0].from)[0] == 11);
+
+  options.chaiConformers = true;
+  auto chai = featuriseProtein("A", options);
+  centered(chai, chai.ligandSpans[0].from);
+  auto cached = centroid(chai, 0);
+  assert(std::abs(cached[0]) + std::abs(cached[1]) + std::abs(cached[2]) > 1e-4);
+
+  // An explicit request to center all reference conformers keeps its meaning,
+  // even when the caller also selects Chai's cached conformer coordinates.
+  options.centreRefConformers = true;
+  auto explicitCenter = featuriseProtein("A", options);
+  centered(explicitCenter, 0);
+  centered(explicitCenter, explicitCenter.ligandSpans[0].from);
+  assert(chai.refMask == explicitCenter.refMask);
+  assert(chai.refSpaceUid == explicitCenter.refSpaceUid);
+  assert(chai.refElement == explicitCenter.refElement);
+  assert(chai.refCharge == explicitCenter.refCharge);
+  assert(chai.refAtomNameChars == explicitCenter.refAtomNameChars);
+  std::cout << "Chai custom centering, cached canonical coordinates, and explicit centering override passed\n";
+}

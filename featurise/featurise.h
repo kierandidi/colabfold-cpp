@@ -1344,7 +1344,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   // augmentation. The cache's names match standard_residue_pdb_codes exactly.
   // This restores only centering; it does not add or replace any RNG draws.
   std::set<int> chaiCachedSpaces;
-  if (o.chaiConformers) {
+  if (o.chaiConformers && !o.centreRefConformers) {
     auto cached = [&](int from, int count, const std::string& code) {
       const auto& table = chai1Conformers();
       if (std::none_of(table.begin(), table.end(), [&](const RawConformer& c) { return code == c.residue; })) return;
@@ -1372,7 +1372,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       // Include live reference atoms even when Chai does not predict their
       // leaving-group positions; predDenseAtomMask is not a reference mask.
       if (b.refMask[slot] == 0 || (rawLastAny && b.refSpaceUid[slot] == rawLast)
-          || (o.chaiConformers && chaiCachedSpaces.count(b.refSpaceUid[slot]))) continue;
+          || chaiCachedSpaces.count(b.refSpaceUid[slot])) continue;
       auto it = sums.find(b.refSpaceUid[slot]);
       if (it == sums.end() || it->second[3] == 0) continue;
       auto& e = it->second;
