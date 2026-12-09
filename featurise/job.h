@@ -185,11 +185,12 @@ inline bool ccdShaped(const std::string& code) {
   for (char c : code) if (!std::isalnum((unsigned char)c) || std::islower((unsigned char)c)) return false;
   return true;
 }
-inline std::optional<std::string> modificationProblem(const Modification& m, const std::string& sequence) {
+inline std::optional<std::string> modificationProblem(const Modification& m, const std::string& sequence,
+                                                     const std::vector<std::string>& userCodes = {}) {
   std::string code = upper(trimWs(m.code));
   if (code.empty()) return "Choose a modification";
-  if (!ccdShaped(code)) return "A CCD code is 1-5 letters or digits, like SEP or PTR";
-  if (code == "MSE") return "MSE is not supported yet: AF3 treats it as methionine rather than as a modified residue";
+  if (!ccdShaped(code) && std::find(userCodes.begin(), userCodes.end(), code) == userCodes.end())
+    return "A CCD code is 1-5 letters or digits, like SEP or PTR, or a defined userCCD component";
   if (!jsIsInteger(m.position) || m.position < 1) return "A position is a whole number, counting from 1";
   if (m.position > (double)sequence.size())
     return "Position " + jsNumber(m.position) + " is past the end of a " + std::to_string(sequence.size()) + "-residue sequence";
@@ -280,7 +281,7 @@ inline std::optional<std::string> entityProblem(const Entity& e) {
     if (nucleic)
       for (auto& known : commonModifications())
         if (code == known.code) return code + " is a modified amino acid, not a base of a " + upper(e.type) + " chain";
-    auto f = modificationProblem(m, cleaned);
+    auto f = modificationProblem(m, cleaned, e.userCodes);
     if (f) return f;
     if (seen.count(m.position)) return "Two modifications on residue " + jsNumber(m.position);
     seen.insert(m.position);
@@ -461,16 +462,18 @@ struct Job {
   std::string userCcd;
 };
 
-inline std::string ptmCode(const Json* type, const std::string& where) {
+inline std::string ptmCode(const Json* type, const std::string& where,
+                           const std::vector<std::string>& userCodes = {}) {
   std::string raw = upper(trimWs(Json::absent(type) ? std::string() : jsString(type)));
   std::string code = raw.compare(0, 4, "CCD_") == 0 ? raw.substr(4) : raw;
-  if (!ccdShaped(code)) refuse(where + ": \"" + (Json::absent(type) ? std::string() : jsString(type)) + "\" is not a CCD code");
+  if (!ccdShaped(code) && std::find(userCodes.begin(), userCodes.end(), code) == userCodes.end())
+    refuse(where + ": \"" + (Json::absent(type) ? std::string() : jsString(type)) + "\" is not a CCD code");
   return code;
 }
 
 // A template the job carries inline (AF3's `templates` of a protein chain): the exporter lifts every one out
 // before the page's reader sees the job - up to four a chain, chain i's k-th in slot k - and builds them itself
-struct JobTemplate { std::string text; int chain = 0; std::string label; bool hasMapping = false; std::vector<std::pair<int, int>> mapping; };
+struct JobTemplate { std::string text; int chain = 0; std::string label; bool hasMapping = false, coordinateTarget = false; std::vector<std::pair<int, int>> mapping; };
 
 // (maxTemplates: a chain's templates read, the four a fold reads - more only for a training entry, --template-slots)
 inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTemplate>>* lifted = nullptr, size_t maxTemplates = 4) {
@@ -502,6 +505,10 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
                                        + ": queryIndices and templateIndices are two lists of one length");
             JobTemplate jt;
             jt.text = mmcif->s; jt.chain = polymerCopy; jt.label = "job template " + std::to_string(k);
+            if (const Json* target = t.get("coordinateTarget")) {
+              if (target->kind != Json::Bool) throw std::runtime_error("coordinateTarget must be boolean");
+              jt.coordinateTarget = target->b;
+            }
             if (q) {
               jt.hasMapping = true;
               for (size_t i = 0; i < q->a.size(); ++i) jt.mapping.push_back({(int)jsToNumber(&q->a[i]), (int)jsToNumber(&ti->a[i])});
@@ -652,11 +659,12 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
     }
     const Json* sequence = body.get("sequence");
     if (sequence == nullptr || !sequence->isString() || trimWs(sequence->s).empty()) refuse(where + ": no sequence");
+    e.userCodes = userCodes;
     if (const Json* mods = body.get("modifications"); !Json::absent(mods)) {
       if (mods->isArray()) {
         for (auto& m : mods->a) {
           const Json* t = Json::absent(m.get("ptmType")) ? m.get("modificationType") : m.get("ptmType");
-          std::string code = ptmCode(t, where);
+          std::string code = ptmCode(t, where, userCodes);
           const Json* p = Json::absent(m.get("ptmPosition")) ? m.get("basePosition") : m.get("ptmPosition");
           double position = jsToNumber(Json::absent(p) ? nullptr : p);
           if (Json::absent(p)) position = NAN;
