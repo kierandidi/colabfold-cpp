@@ -109,6 +109,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     const std::string& kind = b.chainKinds[(int)b.chainOfResidue[b.residueOfToken[t]]];
     molType[t] = kind == "dna" ? MOL_DNA : kind == "rna" ? MOL_RNA : MOL_PROTEIN;
   }
+  for (auto& s : b.modifiedSpans) if (!s.oneToken) for (int t = s.from; t < s.from + s.count; ++t) atomised[t] = 1;
   int live = 0;
   for (float m : b.refMask) live += m != 0;
   int atoms = (live + 31) / 32 * 32;
@@ -121,7 +122,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         int from = t * dense + slot;
         if (b.refMask[from] == 0) continue;
         // (an unknown nucleotide's backbone at the origin: esm has no idealised positions for it - featurise.js)
-        const bool unknownNucleotide = b.aatype[t] == 30 && molType[t] != MOL_PROTEIN && molType[t] != MOL_NONPOLYMER;
+        const bool unknownNucleotide = b.aatype[t] == 30 && !atomised[t] && molType[t] != MOL_PROTEIN && molType[t] != MOL_NONPOLYMER;
         for (int x = 0; x < 3; ++x) refPos[at * 3 + x] = unknownNucleotide ? 0.f : b.refPos[from * 3 + x];
         refCharge[at] = b.refCharge[from]; refElement[at] = b.refElement[from];
         for (int i = 0; i < 4; ++i) refNames[at * 4 + i] = b.refAtomNameChars[from * 4 + i];
@@ -129,7 +130,6 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         ++at;
       }
   }
-  for (auto& s : b.modifiedSpans) if (!s.oneToken) for (int t = s.from; t < s.from + s.count; ++t) atomised[t] = 1;
   // AF3_TO_ESMFOLD2_AATYPE and AATYPE_TO_ESM_ID
   auto esmfold2Aatype = [&](int af3) {
     if (af3 >= 0 && af3 <= 19) return af3 + 2;
