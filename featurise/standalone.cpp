@@ -504,6 +504,7 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
   for (std::string line; std::getline(file, line);) {
     std::vector<std::string> w = shellWords(line);
     if (w.empty() || w[0][0] == '#') continue;
+    outputFolder(absolute(w[0]));
     outs.push_back(w[0]);
     w.erase(w.begin());
     // (the command's own input flags apply to every line, after the line's own)
@@ -620,6 +621,7 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
     std::vector<std::string> w = shellWords(text);
     if (w.empty() || w[0][0] == '#') continue;
     Line l; l.out = absolute(w[0]); l.job = commandJob;
+    outputFolder(l.out);
     for (size_t i = 1; i < w.size(); ++i) {
       const std::string n = flagName(w[i]);
       if (inputFlags().count(n)) l.input.push_back(w[i]);

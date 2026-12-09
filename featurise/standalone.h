@@ -128,6 +128,20 @@ inline void applyProcessFlags(const Args& args) {
   }
 }
 
+// an output's folder, made before any folding starts (colabfold-cuda#6): a --out or --batch line naming a folder that
+// did not exist used to fail only when the first sample was written, after a seed's folding, with a crash
+inline void outputFolder(const std::string& out) {
+  size_t slash = out.find_last_of('/');
+  if (slash == std::string::npos || slash == 0) return;          // the working directory, or /
+  std::string dir = out.substr(0, slash);
+  auto isDir = [&] { struct stat st; return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode); };
+  if (!isDir()) {
+    if (!fetch::exists(dir)) try { fetch::makeDirs(dir); } catch (const std::exception&) {}
+    if (!isDir()) throw std::runtime_error("cannot create " + dir + ", the folder of " + out);
+  }
+  if (access(dir.c_str(), W_OK | X_OK) != 0) throw std::runtime_error("cannot write into " + dir + ", the folder of " + out);
+}
+
 struct Run {
   std::vector<std::string> list;    // the command's flags
   Args args{std::vector<std::string>{}};
@@ -135,6 +149,7 @@ struct Run {
   explicit Run(int argc, char** argv, const std::string& defaultModel) : list(argv + 1, argv + argc), args(list) {
     model = args.option("model", defaultModel);
     out = args.option("out", "fold.pdb");
+    outputFolder(out);
     home = args.option("weights-dir");          // where the weights are (fetched into it when absent)
     if (home.empty()) home = fetch::home();
     applyProcessFlags(args);                    // (--msa-server, --ccd-dir, --accept-model-terms: before any fetch or search)
