@@ -604,6 +604,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::string sequence = upper(trimWs(args.option("sequence")));
   bool haveJob = !args.option("job").empty();
   Expanded request;
+  std::vector<bool> topologySingleBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
   components.rdkitBonds = familyBase(familyName) == "boltz2";
@@ -628,6 +629,24 @@ inline Af3Export exportAf3(const Args& args) {
         if (ms->isArray()) for (auto& v : ms->a) seeds.push_back(jsToNumber(&v));
         else seeds.push_back(jsToNumber(ms));
       }
+      // The annotated-CIF bridge opts in explicitly; ordinary JSON retains its existing bond policy.
+      const Json* topology = first ? first->get("_bondsAreTopology") : nullptr;
+      if (topology != nullptr) {
+        if (topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
+        if (topology->b) {
+          const Json* pairs = first->get("bondedAtomPairs");
+          const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
+          const Json* orders = first->get("bondedAtomOrders");
+          const Json* types = first->get("bondedAtomTypes");
+          for (const auto* values : {orders, types})
+            if (!Json::absent(values) && (!values->isArray() || values->a.size() != count))
+              throw std::runtime_error("Topology bond metadata must match bondedAtomPairs");
+          topologySingleBonds.assign(count, false);
+          for (size_t i = 0; i < count; ++i)
+            topologySingleBonds[i] = !Json::absent(orders) && orders->a[i].isString() && orders->a[i].s == "sing" &&
+                (Json::absent(types) || (types->a[i].isString() && types->a[i].s == "covale"));
+        }
+      }
     }
     for (double s : seeds) if (!jsIsInteger(s) || s < 0) throw std::runtime_error("modelSeeds: " + jsNumber(s) + " is not a seed");
     for (auto& note : job.notes) {
@@ -640,6 +659,8 @@ inline Af3Export exportAf3(const Args& args) {
       for (size_t i = 0; i < seeds.size(); ++i) E.m("job.seeds." + std::to_string(i), seeds[i]);
     }
     request = expandEntities(job.entities);
+    if (topologySingleBonds.size() > request.bonds.size())
+      throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
     if (!job.userCcd.empty()) components.addUserCcd(job.userCcd);
     sequence = request.sequence;
     for (size_t i = 0; i < request.chains.size(); ++i)
@@ -916,6 +937,8 @@ inline Af3Export exportAf3(const Args& args) {
     o.hasUnpairedFrom = true; o.unpairedFrom = 0;
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
+  o.topologySingleBonds = topologySingleBonds;
+  o.declaredAtomizedBackboneBonds = (D.base.empty() ? D.name : D.base) == "alphafold3";
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
