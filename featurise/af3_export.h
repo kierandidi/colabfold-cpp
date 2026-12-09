@@ -709,6 +709,8 @@ inline Af3Export exportAf3(const Args& args) {
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
   o.ccdLigandBackboneBonds = (D.base.empty() ? D.name : D.base) == "mol1";
+  const bool af3Input = (D.base.empty() ? D.name : D.base) == "alphafold3";
+  o.declaredAtomizedBackboneBonds = af3Input;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;
@@ -724,7 +726,8 @@ inline Af3Export exportAf3(const Args& args) {
   o.atomizedUnknownMsa = D.atomizedUnknownMsa; o.atomizedBackboneBonds = D.atomizedBackboneBonds;
   o.modifiedAsOneToken = D.modifiedAsOneToken;
   o.terminalAtoms = D.dropTerminalAtoms == 1 ? 1 : D.dropTerminalAtoms == 2 ? 2 : 0;
-  o.duplicateQueryRow = D.dedupeSelfMsa == 0; o.queryOnce = D.dedupeSelfMsa == 1;
+  // AF3's empty/query-only alignment contains one query, not two copies.
+  o.duplicateQueryRow = D.dedupeSelfMsa == 0 && !af3Input; o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
   for (auto& k : msaColumnKinds) if (k != "protein") o.msaCoversNucleic = true;
   Batch batch = featuriseProtein(sequence, o);
