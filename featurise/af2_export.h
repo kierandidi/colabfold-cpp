@@ -396,10 +396,21 @@ inline Af2Export exportAf2(const Args& args) {
   o.maskFraction = jsNumberOf(args.option("msa-mask", "0.15"));
   o.multimerClustering = isMultimer;    // (export_input.mjs: multimerClustering)
   Af2Features F = makeA3mFeatures(a3m, o);
+  const auto numbering = readResidueNumbering(args);
+  std::vector<int> outputResidueIndex;
+  int at = 0;
+  for (size_t chain = 0; chain < chains.size(); ++chain) {
+    auto model = numbering.model.find((int)chain + 1), output = numbering.output.find((int)chain + 1);
+    for (size_t local = 0; local < chains[chain].size(); ++local, ++at) {
+      if (model != numbering.model.end()) F.residueIndex.at(at) = model->second.at(local) - 1;
+      outputResidueIndex.push_back(output == numbering.output.end() ? (int)local : output->second.at(local) - 1);
+    }
+  }
   int L = F.length;
   Entries& E = out.entries;
   E.i("aatype", F.aatype);
   E.i("residue_index", F.residueIndex);
+  E.i("output_residue_index", outputResidueIndex);
   E.t("seq_mask", F.seqMask);
   E.i("asym_id", F.chainAware ? F.asymId : std::vector<int>(L, 0));
   E.i("entity_id", F.chainAware ? F.entityId : std::vector<int>(L, 0));
