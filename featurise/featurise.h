@@ -47,7 +47,7 @@ struct FeaturiseOptions {
   bool declaredBondFeature = false;               // chai1: every declared bond, [from][to], in declaredBondMatrix
   bool chaiConformers = false;                    // chai1: standard residues on chai-lab's conformers
   bool protenixConformers = false;                // protenix2, mol1, opendde: on Protenix's CCD-cache conformers
-  std::function<Component(const std::string&)> ccdIdeal;   // helico: a standard residue's CCD entry, its ideal coordinates
+  bool ccdIdealConformers = false;                // helico: a standard residue on its CCD entry's ideal coordinates
   bool boltz2ConformerSets = false;               // boltz2: each residue drawn from Boltz-2's ten stored (conformerSeed)
   bool intellifold2Conformers = false;            // intellifold2: on its CCD cache's Computed conformer, uncentred
   bool esmfold2Conformers = false;                // esmfold2: on biohub's ccd.pkl Computed conformer, as-is
@@ -1385,15 +1385,17 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   if (o.chaiConformers) for (int t = 0; t < tokens; ++t) overrideConformer(t, chai1Conformers());
   if (o.protenixConformers) for (int t = 0; t < tokens; ++t) overrideConformer(t, protenixConformers());
   // helico: every standard residue on its CCD entry's ideal coordinates, matched by atom name (Helico's data.py
-  // to_features reads pdbx_model_Cartn_*_ideal for each residue it tokenises); the centring below as for any family
-  if (o.ccdIdeal) {
+  // to_features reads pdbx_model_Cartn_*_ideal for each residue it tokenises); the centring below as for any family.
+  // The entries are the ones this featuriser carries (tables.inc standardComponentTexts, the same text LocalFold's
+  // standard-components.js holds) - never fetched, so a fold needs no network and both sides read one text
+  if (o.ccdIdealConformers) {
     std::map<std::string, Component> entries;
     for (int t = 0; t < tokens; ++t) {
       if (share[{ b.asymId[t], b.residueIndex[t] }] > 1 || b.aatype[t] < 0 || b.aatype[t] > 30) continue;
       const std::string code = NAMES[b.aatype[t]];
-      if (code == "UNK" || code == "N" || code == "-" || code.empty()) continue;
+      if (!standardComponentTexts().count(code)) continue;     // (UNK, N, DN, the gap: no entry, the shared conformer kept)
       auto it = entries.find(code);
-      if (it == entries.end()) it = entries.emplace(code, o.ccdIdeal(code)).first;
+      if (it == entries.end()) it = entries.emplace(code, parseCcdComponent(standardComponentTexts().at(code))).first;
       for (int k = 0; k < DENSE; ++k) {
         const int flat = t * DENSE + k;
         if (b.refMask[flat] == 0) continue;
