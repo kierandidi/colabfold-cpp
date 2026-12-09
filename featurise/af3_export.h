@@ -379,6 +379,12 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     if (p.real) {
       const TemplateSlot& slot = slots[p.slot].slot;
       std::vector<int> aatype = slot.aatype;
+      if (D.name == "alphafold3") {
+        // AF3 zero-pads chains without this template; alignment gaps remain GAP.
+        std::map<int, bool> coveredChain;
+        for (int t = 0; t < tokens; ++t) if (aatype[t] != GAP_AATYPE) coveredChain[batch.asymId[t]] = true;
+        for (int t = 0; t < tokens; ++t) if (!coveredChain[batch.asymId[t]]) aatype[t] = 0;
+      }
       if (D.chaiTemplates || D.templateGapWhereNoAtoms)
         for (int t = 0; t < tokens; ++t) {
           bool any = false;
