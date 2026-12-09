@@ -28,15 +28,18 @@ int main() {
   CompAtom first; first.name = "C1"; first.element = 6; first.x = 10; first.y = 20; first.z = 30;
   CompAtom second = first; second.name = "C2"; second.x = 12;
   ligand.atoms = {first, second};
-  FeaturiseOptions options; options.terminalAtoms = 1; options.ligands = {ligand};
+  // A translated component bearing a cached code makes the override observable;
+  // the bundled canonical conformers already have almost-zero centroids.
+  Component cachedLigand = ligand; cachedLigand.code = "ALA";
+  cachedLigand.atoms[0].name = "N"; cachedLigand.atoms[1].name = "CA";
+  FeaturiseOptions options; options.terminalAtoms = 1; options.ligands = {ligand, cachedLigand};
   auto raw = featuriseProtein("A", options);
   assert(centroid(raw, raw.ligandSpans[0].from)[0] == 11);
 
   options.chaiConformers = true;
   auto chai = featuriseProtein("A", options);
   centered(chai, chai.ligandSpans[0].from);
-  auto cached = centroid(chai, 0);
-  assert(std::abs(cached[0]) + std::abs(cached[1]) + std::abs(cached[2]) > 1e-4);
+  assert(centroid(chai, chai.ligandSpans[1].from)[0] == 11);
 
   // An explicit request to center all reference conformers keeps its meaning,
   // even when the caller also selects Chai's cached conformer coordinates.
@@ -44,6 +47,7 @@ int main() {
   auto explicitCenter = featuriseProtein("A", options);
   centered(explicitCenter, 0);
   centered(explicitCenter, explicitCenter.ligandSpans[0].from);
+  centered(explicitCenter, explicitCenter.ligandSpans[1].from);
   assert(chai.refMask == explicitCenter.refMask);
   assert(chai.refSpaceUid == explicitCenter.refSpaceUid);
   assert(chai.refElement == explicitCenter.refElement);
