@@ -86,6 +86,11 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
     return at < 0 || at >= (int)row.size() ? std::string() : row[at];
   };
   if (loop.rows.empty()) throw std::runtime_error(code + " has no atoms in the CCD");
+  int heavyAtoms = 0;
+  for (auto& row : loop.rows) {
+    const auto symbol = upper(get(row, "type_symbol"));
+    if (symbol != "H" && symbol != "D") ++heavyAtoms;
+  }
   bool ideal = true;
   for (auto& row : loop.rows)
     for (const char* axis : {"x", "y", "z"}) ideal = ideal && finiteNumber(get(row, std::string("pdbx_model_Cartn_") + axis + "_ideal"));
@@ -108,8 +113,11 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
     int k = 0;
     for (const char* axis : {"x", "y", "z"}) {
       std::string v = get(row, std::string(ideal ? "pdbx_model_Cartn_" : "model_Cartn_") + axis + (ideal ? "_ideal" : ""));
-      if (!finiteNumber(v)) throw std::runtime_error(code + ": atom " + name + " has no usable coordinates");
-      p[k++] = std::strtod(v.c_str(), nullptr);
+      // A monatomic component has no internal geometry; centering places it at
+      // the origin even when its CCD omits ideal and model coordinates.
+      if (!finiteNumber(v) && heavyAtoms != 1)
+        throw std::runtime_error(code + ": atom " + name + " has no usable coordinates");
+      p[k++] = finiteNumber(v) ? std::strtod(v.c_str(), nullptr) : 0.0;
     }
     xyz.push_back(p);
   }
