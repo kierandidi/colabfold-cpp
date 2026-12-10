@@ -115,6 +115,49 @@ class Af3BondPolicyTest(unittest.TestCase):
         a = names.index('S')  # RF3 atomized-element naming.
         self.assertEqual((matrix[n*a+6], matrix[n*6+a]), (1, 1))
 
+    def test_openbind_annotated_reversed_and_cyclic_peptides(self):
+        for sequence, positions in [('CC', (1, 2)), ('CAC', (1, 3))]:
+            for reverse in (False, True):
+                with self.subTest(sequence=sequence, reverse=reverse):
+                    job = request(sequence=sequence, atoms=('N', 'C'), topology=True)
+                    job['modelResidueNumbering']['A'] = list(range(1, len(sequence) + 1))
+                    job['residueNumbering']['A'] = list(range(101, 101 + len(sequence)))
+                    job['bondedAtomPairs'][0][1][1] = positions[1]
+                    if reverse:
+                        job['bondedAtomPairs'][0].reverse()
+                    features = self.export(job, 'openbind0')
+                    residues = integers(features, 'batch.residueIndex')
+                    self.assertEqual(residues, (1,) * 6 + ((2,) if len(sequence) == 3 else ()) + (positions[1],) * 6)
+                    n = len(residues)
+                    dense = int(features['batch.dense'][1][0])
+                    chars = integers(features, 'batch.refAtomNameChars')
+                    names = [''.join(chr(v + 32) for v in chars[4*t*dense:4*t*dense+4]).strip() for t in range(n)]
+                    a = next(t for t in range(n) if residues[t] == 1 and names[t] == 'N')
+                    b = next(t for t in range(n) if residues[t] == positions[1] and names[t] == 'C')
+                    matrix = struct.unpack('<' + 'f' * (n*n), features['batch.bondMatrix'][1])
+                    self.assertEqual((matrix[n*a+b], matrix[n*b+a]), (1, 1))
+
+    def test_openbind_peptide_atomization_guards(self):
+        for reverse in (False, True):
+            ordinary = request(atoms=('C', 'N'), topology=True)
+            if reverse:
+                ordinary['bondedAtomPairs'][0].reverse()
+            self.edge(self.export(ordinary, 'openbind0'), 0)  # Authored 101/109 is still adjacent.
+            ordinary['modelResidueNumbering']['A'] = [1, 5]
+            self.export(ordinary, 'openbind0', 'both endpoints must be atomized')
+        for order in ('doub', 'trip', '?'):
+            job = request(atoms=('N', 'C'), topology=True)
+            job['bondedAtomOrders'] = [order]
+            self.export(job, 'openbind0', 'both endpoints must be atomized')
+        for atoms in [('N', 'C'), ('N', 'N'), ('C', 'C')]:
+            job = request(atoms=atoms, topology=True)
+            if atoms == ('N', 'C'):
+                job['bondedAtomTypes'] = ['metalc']
+                self.export(job, 'openbind0', 'does not yet encode coordination bonds')
+            else:
+                self.export(job, 'openbind0', 'both endpoints must be atomized')
+        self.edge(self.export(request(atoms=('N', 'C')), 'openbind0'), 0)
+
     def test_lineage_refuses_adjacent_noncanonical_links(self):
         for family in LINEAGE:
             for topology in (False, True):

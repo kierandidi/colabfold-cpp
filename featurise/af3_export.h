@@ -882,8 +882,21 @@ inline Af3Export exportAf3(const Args& args) {
     const auto& bond = o.bonds[i];
     if (bond.from.asym == bond.to.asym && bond.from.residue == bond.to.residue) continue;
     const std::set<std::string> peptide{"N", "C"}, nucleic{"P", "O3'", "O5'"};
-    if ((peptide.count(bond.from.atom) && peptide.count(bond.to.atom)) ||
-        (nucleic.count(bond.from.atom) && nucleic.count(bond.to.atom))) continue;
+    if (peptide.count(bond.from.atom) && peptide.count(bond.to.atom)) {
+      // Annotated cyclic/reversed peptide links need atom tokens too. Sequence
+      // positions, not authored residue numbers, define ordinary C-to-N adjacency.
+      const BondEnd& carbon = bond.from.atom == "C" ? bond.from : bond.to;
+      const BondEnd& nitrogen = bond.from.atom == "N" ? bond.from : bond.to;
+      auto standardProtein = [&](const BondEnd& end) {
+        return end.asym >= 0 && end.asym < (int)allChains.size() && allKinds[end.asym] == "protein"
+          && end.residue >= 1 && end.residue <= (int)allChains[end.asym].size()
+          && !standardCode("protein", allChains[end.asym][end.residue - 1]).empty();
+      };
+      if (!topologySingleBonds[i] || bond.from.atom == bond.to.atom
+          || !standardProtein(carbon) || !standardProtein(nitrogen)
+          || (carbon.asym == nitrogen.asym && nitrogen.residue == carbon.residue + 1)) continue;
+    }
+    if (nucleic.count(bond.from.atom) && nucleic.count(bond.to.atom)) continue;
     for (const auto* end : {&bond.from, &bond.to})
       if (end->asym < (int)allChains.size()) o.atomize.push_back({end->asym, end->residue});
   }
