@@ -44,19 +44,41 @@ int main() {
   topology.bonds = {{{0, 1, true, "C"}, {0, 2, true, "N"}},
                     {{0, 2, true, "C"}, {0, 3, true, "N"}},
                     {{0, 3, true, "C"}, {0, 4, true, "N"}}};
-  topology.topologySingleBonds = {true, true, true};
+  topology.topologyCovalentBonds = {true, true, true};
   const auto ordinary = featuriseProtein("GSTD", topology);
-  topology.declaredAtomizedBackboneBonds = true;
+  topology.annotatedPolymerBonds = true;
   const auto annotated = featuriseProtein("GSTD", topology);
   for (auto [a, b] : {std::pair{0, 1}, std::pair{2, 3}, std::pair{4, 5}}) {
     assert(edge(ordinary, a, b) == 0);
     assert(edge(annotated, a, b) == 1 && edge(annotated, b, a) == 0);
   }
   assert(ordinary.refPos == annotated.refPos && ordinary.msa == annotated.msa);
-  topology.topologySingleBonds[1] = false;
+  topology.topologyCovalentBonds[1] = false;
   assert(edge(featuriseProtein("GSTD", topology), 2, 3) == 0);
   topology.bonds.erase(topology.bonds.begin() + 1);
-  topology.topologySingleBonds.erase(topology.topologySingleBonds.begin() + 1);
+  topology.topologyCovalentBonds.erase(topology.topologyCovalentBonds.begin() + 1);
   assert(edge(featuriseProtein("GSTD", topology), 2, 3) == 0);
+  // Authored crosslinks keep their direction; canonical adjacent backbone and
+  // intra-residue pairs stay implicit. Covalent typing and explicit opt-in are
+  // independently required, without changing ordinary JSON's policy.
+  auto crosslink = [&](const std::string& sequence, const std::vector<FeaturiseOptions::Mod>& mods,
+                       const DeclaredBond& bond, int from, int to, bool retained) {
+    for (bool annotated : {false, true})
+      for (bool covalent : {false, true}) {
+        FeaturiseOptions o;
+        o.modifications = mods; o.bonds = {bond};
+        o.annotatedPolymerBonds = annotated; o.topologyCovalentBonds = {covalent};
+        const auto b = featuriseProtein(sequence, o);
+        assert(edge(b, from, to) == (annotated && covalent && retained ? 1 : 0));
+        if (from != to) assert(edge(b, to, from) == 0);
+      }
+  };
+  crosslink("CGC", {}, {{0, 1, true, "SG"}, {0, 3, true, "SG"}}, 0, 2, true);
+  crosslink("CGC", {}, {{0, 3, true, "SG"}, {0, 1, true, "SG"}}, 2, 0, true);
+  crosslink("GC", {}, {{0, 1, true, "C"}, {0, 2, true, "N"}}, 0, 1, false);
+  crosslink("GC", {}, {{0, 2, true, "SG"}, {0, 2, true, "CB"}}, 1, 1, false);
+  crosslink("S:S", {{0, 1, modified("SEP")}, {1, 1, modified("SEP")}},
+            {{0, 1, true, "N"}, {1, 1, true, "N"}}, 0, 2, true);
+  crosslink("S", {{0, 1, modified("SEP")}}, {{0, 1, true, "N"}, {0, 1, true, "C"}}, 0, 1, false);
   std::cout << "AF3 query-row and polymer-polymer bond controls passed\n";
 }
