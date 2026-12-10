@@ -37,6 +37,42 @@ confidence template retains full chain/component/atom identities and declared
 bonds for mmCIF output, without PDB's chain-ID or component-name truncation.
 
 
+
+## JSON and annotated-CIF files
+
+The common featurizer also handles LocalFold's path-based input and output
+boundary, without Python or JAX dependencies:
+
+```sh
+featurise prepare-input --input=input.cif --out=prepared --family=alphafold3 --ccd=components.cif
+featurise af3-featurise features --job=prepared/job.json --no-weights --family=af3 --ccd=components.cif
+# After native inference writes prediction_model.cif and its confidence files:
+featurise finalize-output --input=prepared/job.json --out=prediction_model.cif --family=alphafold3
+```
+
+The wheel's `cf-fetch` accepts the same `prepare-input` and `finalize-output`
+commands. Preparation resolves file-backed MSAs, template CIFs and user CCDs
+relative to the source file. Structural CIFs use the existing RFD4 CIF reader
+and emit the existing job dialect with authored topology. JSON-mode CIFs carry
+a complete JSON request in `_folding_input` (version 1); structural controls
+supply MSAs, templates and supported constraints through that same category.
+Coordinate annotations become sparse protein templates. AF2 permits one
+combined template per chain; ESMFold2 and BioEmu2 refuse coordinate templates.
+
+Null search requests and template-hit search files require a separate search
+pipeline and are refused here. All native entrypoints reject typed coordination
+rather than reinterpreting it as covalent. Bond orders remain publication
+metadata under each model's existing feature policy. Custom CCD stereo must
+agree with complete, representable reference geometry. Publication retains
+emitted atoms/coordinates/edges and validates their identities before writing.
+
+CPU boundary regressions (no weights or GPU):
+
+```sh
+LOCALFOLD_TEST_NATIVE=/absolute/path/to/featurise python3 featurise/folding_input_test.py
+```
+
+
 ## Working on it from a port
 
 Edit `cpp/` in either port as usual, then send the change here and bring it into the other port:

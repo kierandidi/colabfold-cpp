@@ -476,6 +476,28 @@ inline std::string ptmCode(const Json* type, const std::string& where,
 // before the page's reader sees the job - up to four a chain, chain i's k-th in slot k - and builds them itself
 struct JobTemplate { std::string text; int chain = 0; std::string label; bool hasMapping = false, coordinateTarget = false; std::vector<std::pair<int, int>> mapping; };
 
+// Typed bonds must not silently become ordinary covalent edges in any native
+// entrypoint. Orders are publication metadata; model features retain their
+// existing per-family bond encoding.
+inline void validateTypedBonds(const Json& job) {
+  const auto* pairs = job.get("bondedAtomPairs");
+  if (!Json::absent(pairs) && !pairs->isArray()) refuse("bondedAtomPairs must be a list");
+  const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
+  for (const auto* key : {"bondedAtomTypes", "bondedAtomOrders"}) {
+    const auto* values = job.get(key);
+    if (Json::absent(values)) continue;
+    if (!values->isArray() || values->a.size() != count)
+      refuse(std::string(key) + " must match bondedAtomPairs");
+    for (const auto& value : values->a) {
+      if (std::string(key) == "bondedAtomTypes") {
+        if (!value.isString() || value.s != "covale")
+          refuse("Native folding does not yet encode coordination bonds; expected covale");
+      } else if (!value.isString() || !std::set<std::string>{"?", "sing", "doub", "trip", "arom"}.count(value.s))
+        refuse("Unsupported bondedAtomOrders value");
+    }
+  }
+}
+
 // (maxTemplates: a chain's templates read, the four a fold reads - more only for a training entry, --template-slots)
 inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTemplate>>* lifted = nullptr, size_t maxTemplates = 4) {
   Json parsed;
@@ -533,6 +555,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   if (jobs.size() > 1) out.notes.push_back(std::to_string(jobs.size()) + " jobs in the file; loaded the first");
   static const Json emptyObject = [] { Json j; j.kind = Json::Object; return j; }();
   const Json& job = jobs[0]->isObject() ? *jobs[0] : emptyObject;
+  validateTypedBonds(job);
   if (!Json::absent(job.get("userCCDPath")))
     refuse("userCCDPath points at a file beside the JSON, which this reader cannot open - inline it as userCCD");
   if (!Json::absent(job.get("userCCD")) && !job.get("userCCD")->isString()) refuse("userCCD is mmCIF text");

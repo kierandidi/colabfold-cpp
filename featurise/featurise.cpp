@@ -30,6 +30,56 @@
 #include "search.h"
 #include "templates.h"
 #include "inchi_order.h"
+#include "folding_output.h"
+
+static int inputMain(int argc, char** argv, bool publish) {
+  try {
+    lf::Args args(std::vector<std::string>(argv + 1, argv + argc));
+    const auto source = args.option("input"), out = args.option("out");
+    if (source.empty() || out.empty()) throw std::runtime_error("--input=<path> and --out=<path> are required");
+    if (publish) {
+      lf::input::finalize(source, out, args.option("family", "alphafold3"));
+    } else {
+      auto prepared = lf::input::prepare(source, args);
+      lf::input::fs::create_directories(out);
+      lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
+      if (!prepared.source.empty())
+        lf::input::write(lf::input::fs::path(out) / "prepared_input.cif", lf::input::serialize(prepared.source));
+      // AF2's existing exporter takes alignments as files. Keep this conversion
+      // native, alongside the common JSON/CIF validation.
+      if (lf::input::af2(args.option("family"))) {
+        lf::Json flags = lf::input::array();
+        std::vector<std::string> unpaired, paired;
+        bool hasPaired = false;
+        for (auto& entry : lf::input::field(prepared.job, "sequences").a) {
+          if (entry.o[0].first != "protein") throw std::runtime_error("AlphaFold 2 folds protein chains only");
+          auto& body = entry.o[0].second;
+          const auto* ids = body.get("id");
+          const size_t copies = ids->isArray() ? ids->a.size() : 1;
+          for (size_t copy = 0; copy < copies; ++copy) {
+            const auto index = unpaired.size();
+            for (const char* key : {"unpairedMsa", "pairedMsa"}) {
+              const auto* msa = body.get(key);
+              const bool supplied = msa && msa->isString() && !msa->s.empty();
+              const auto text = supplied ? msa->s : ">query\n" + body.get("sequence")->s + "\n";
+              const auto path = lf::input::fs::absolute(lf::input::fs::path(out) / (std::to_string(index) + "_" + key + ".a3m"));
+              lf::input::write(path, text);
+              if (std::string(key) == "unpairedMsa") unpaired.push_back(path.string());
+              else { paired.push_back(path.string()); hasPaired |= supplied; }
+            }
+          }
+          lf::input::erase(body, "unpairedMsa"); lf::input::erase(body, "pairedMsa");
+        }
+        auto join = [](const std::vector<std::string>& v) { std::string s; for (const auto& p : v) { if (p.find(',') != std::string::npos) throw std::runtime_error("AF2 MSA paths cannot contain commas"); s += (s.empty() ? "" : ",") + p; } return s; };
+        flags.a.push_back(lf::input::value("--a3m=" + join(unpaired)));
+        if (hasPaired) flags.a.push_back(lf::input::value("--paired-a3m=" + join(paired)));
+        lf::input::write(lf::input::fs::path(out) / "featurise-flags.json", lf::input::dump(flags));
+        lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
+      }
+    }
+    return 0;
+  } catch (const std::exception& e) { fprintf(stderr, "Error: %s\n", e.what()); return 1; }
+}
 
 static int af3Main(int argc, char** argv) {
   std::vector<std::string> list(argv + 1, argv + argc);
@@ -453,7 +503,12 @@ int main(int argc, char** argv) {
   std::string self = argv[0];
   self = self.substr(self.rfind('/') == std::string::npos ? 0 : self.rfind('/') + 1);
   // (or the tool as the first argument: `featurise af3-featurise <out dir> ...`)
-  if (self == "featurise" && argc > 1) { self = argv[1]; --argc; ++argv; }
+  if ((self == "featurise" || (self == "cf-fetch" && argc > 1 &&
+       (!strcmp(argv[1], "prepare-input") || !strcmp(argv[1], "finalize-output")))) && argc > 1) {
+    self = argv[1]; --argc; ++argv;
+  }
+  if (self == "prepare-input") return inputMain(argc, argv, false);
+  if (self == "finalize-output") return inputMain(argc, argv, true);
   if (self == "af3-featurise") return af3Main(argc, argv);
   if (self == "af2-featurise") return af2Main(argc, argv);
   if (self == "ef2-featurise") return esmfold2Main(argc, argv);

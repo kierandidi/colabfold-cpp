@@ -1,0 +1,487 @@
+// Annotated CIF and file-backed JSON preparation for the native ports. The
+// product is the existing native job dialect, never a Python/JAX Input object.
+#pragma once
+#include "input_files.h"
+#include "input_stereo.h"
+#include "af3_export.h"
+#include "../structure.h"
+
+namespace lf::input {
+inline bool af2(const std::string& model) { return model == "af2_ptm" || model == "af2_multimer"; }
+inline bool ef2(const std::string& model) { return model.rfind("esmfold2", 0) == 0; }
+
+struct Prepared {
+  Json job = object();
+  // Original atoms/categories for publication. Predictor coordinates always
+  // come from the native output, never from this reference.
+  Block source;
+};
+
+inline std::pair<std::string, Json> controls(const Block& block) {
+  auto it = block.find("folding_input");
+  if (it == block.end()) return {"", object()};
+  const auto& c = it->second;
+  if (c.size() != 3 || !c.count("version") || !c.count("mode") || !c.count("json") ||
+      c.at("version").size() != 1 || c.at("mode").size() != 1 || c.at("json").size() != 1)
+    throw std::runtime_error("folding_input requires one row with version, mode and json");
+  if (c.at("version")[0] != "1") throw std::runtime_error("Unsupported folding_input version; expected 1");
+  const auto mode = c.at("mode")[0];
+  if (mode != "json" && mode != "controls") throw std::runtime_error("folding_input mode must be controls or json");
+  auto payload = json(c.at("json")[0]);
+  if (!payload.isObject()) throw std::runtime_error("folding_input JSON must be an object");
+  if (mode == "controls") keys(payload, {"chains", "constraints", "crosslinks", "name", "modelSeeds"}, "folding_input");
+  return {mode, payload};
+}
+
+inline void validateMsa(const std::string& text, size_t length, const std::string& where) {
+  if (text.empty()) return;
+  std::istringstream in(text);
+  std::string line;
+  size_t row = 0, width = 0;
+  auto check = [&] {
+    if (row && width != length) throw std::runtime_error(where + " row " + std::to_string(row) +
+        " has aligned length " + std::to_string(width) + "; expected " + std::to_string(length));
+  };
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty()) continue;
+    if (line[0] == '>') { check(); ++row; width = 0; }
+    else {
+      if (!row) throw std::runtime_error(where + " must be FASTA/A3M text beginning with >");
+      for (unsigned char c : line) {
+        if (c >= 'a' && c <= 'z') continue;
+        if ((c >= 'A' && c <= 'Z') || c == '-') ++width;
+        else throw std::runtime_error(where + " contains an invalid alignment character");
+      }
+    }
+  }
+  if (!row) throw std::runtime_error(where + " contains no alignment rows");
+  check();
+}
+
+inline void resolveJson(Json& job, const fs::path& source, const std::string& model) {
+  if (!job.isObject()) throw std::runtime_error("Give one JSON request object per native fold");
+  fileField(job, "userCCD", "userCCDPath", source);
+  if (const auto* ccd = job.get("userCCD"); !Json::absent(ccd)) validateCcdReferences(string(ccd, "userCCD"));
+  auto& entries = field(job, "sequences");
+  if (!entries.isArray() || entries.a.empty()) throw std::runtime_error("No sequences in the folding request");
+  std::set<std::string> ids;
+  for (auto& entry : entries.a) {
+    if (!entry.isObject() || entry.o.size() != 1) throw std::runtime_error("Each sequence names exactly one chain kind");
+    auto& [kind, body] = entry.o[0];
+    if (!body.isObject()) throw std::runtime_error("Chain body must be an object");
+    auto id = body.get("id");
+    if (!id) throw std::runtime_error("Native folding requests require explicit chain IDs (AlphaFold 3 JSON dialect)");
+    std::vector<Json> copies = id->isArray() ? id->a : std::vector<Json>{*id};
+    if (copies.empty()) throw std::runtime_error("A chain has no IDs");
+    for (const auto& c : copies) {
+      const auto name = string(&c, "chain ID");
+      if (name.empty() || !ids.insert(name).second) throw std::runtime_error("Empty or duplicate chain ID " + name);
+    }
+    if (kind != "protein" && kind != "rna" && kind != "dna" && kind != "ligand")
+      throw std::runtime_error("Unsupported chain kind " + kind);
+    if (kind == "ligand") continue;
+    const auto sequence = string(body.get("sequence"), "sequence");
+    for (const auto& pair : {std::pair{"unpairedMsa", "unpairedMsaPath"}, {"pairedMsa", "pairedMsaPath"}}) {
+      fileField(body, pair.first, pair.second, source);
+      if (const auto* msa = body.get(pair.first)) {
+        if (msa->isNull()) throw std::runtime_error(std::string(pair.first) +
+            ": null requests a database search; the native resident API requires resolved A3M (or '' for no search)");
+        const auto text = string(msa, pair.first);
+        if (ef2(model) && !text.empty()) throw std::runtime_error("Native ESMFold2 has no encoder for supplied MSA");
+        if (kind == "rna" && !text.empty() && model != "alphafold3" && model != "af3" && model != "rosettafold3")
+          throw std::runtime_error(model + " has no encoder for supplied RNA MSA");
+        validateMsa(text, sequence.size(), pair.first);
+      }
+    }
+    if (auto* templates = body.get("templates")) {
+      if (templates->isNull()) throw std::runtime_error("templates: null requests a database search; provide resolved templates (or [] for no search)");
+      if (!templates->isArray()) throw std::runtime_error("templates must be a list");
+      if (!templates->a.empty() && (ef2(model) || model == "bioemu2"))
+        throw std::runtime_error(model + " has no encoder for a coordinate template");
+      if (af2(model) && templates->a.size() > 1) throw std::runtime_error("Native AlphaFold 2 supports at most one template per chain");
+      for (auto& t : field(body, "templates").a) {
+        keys(t, {"mmcif", "mmcifPath", "queryIndices", "templateIndices", "coordinateTarget"}, "template");
+        fileField(t, "mmcif", "mmcifPath", source);
+        const auto text = string(t.get("mmcif"), "template mmcif");
+        auto block = cif(text);
+        if (!block.count("atom_site")) throw std::runtime_error("Template has no atom sites");
+        const auto *q = t.get("queryIndices"), *ti = t.get("templateIndices");
+        if (!q || !ti || !q->isArray() || !ti->isArray() || q->a.size() != ti->a.size())
+          throw std::runtime_error("Template queryIndices and templateIndices must be two lists of one length");
+        std::set<int> queries, targets;
+        for (size_t i = 0; i < q->a.size(); ++i) {
+          int qi = integer(q->a[i], "queryIndices"), tj = integer(ti->a[i], "templateIndices");
+          if (qi >= (int)sequence.size() || !queries.insert(qi).second || !targets.insert(tj).second)
+            throw std::runtime_error("Template mapping contains duplicate or out-of-range indices");
+        }
+      }
+    }
+  }
+  validateTypedBonds(job);
+}
+
+inline void expandCrosslinks(Json& job) {
+  const auto* links = job.get("crosslinks");
+  if (Json::absent(links) || (links->isArray() && links->a.empty())) return;
+  std::vector<std::vector<JobTemplate>> templates;
+  const auto parsed = jobFromJson(dump(job), &templates);
+  const auto expanded = expandEntities(parsed.entities);
+  std::vector<std::string> ids;
+  for (bool ligands : {false, true}) for (const auto& entry : job.get("sequences")->a) {
+    const auto& [kind, body] = entry.o[0];
+    if ((kind == "ligand") != ligands) continue;
+    const auto* id = body.get("id");
+    if (id->isArray()) for (const auto& v : id->a) ids.push_back(v.s);
+    else ids.push_back(id->s);
+  }
+  const auto originalChains = ids.size();
+  std::string ccd = Json::absent(job.get("userCCD")) ? "" : job.get("userCCD")->s;
+  std::set<std::string> addedCodes;
+  for (size_t i = originalChains - expanded.chains.size(); i < expanded.ligands.size(); ++i) {
+    const auto& ligand = expanded.ligands[i];
+    size_t next = ids.size() + 1;
+    std::string id;
+    do { id = chainLabel((int)next++); } while (std::find(ids.begin(), ids.end(), id) != ids.end());
+    ids.push_back(id);
+    Json body = object(), entry = object(), codes = array();
+    codes.a.push_back(value(ligand.code)); field(body,"id")=value(id); field(body,"ccdCodes")=codes;
+    field(entry,"ligand")=body; field(job,"sequences").a.push_back(entry);
+    if (addedCodes.insert(ligand.code).second) ccd += *crosslinkerComponent(ligand.code);
+  }
+  const size_t oldBonds = Json::absent(job.get("bondedAtomPairs")) ? 0 : job.get("bondedAtomPairs")->a.size();
+  for (const auto* key : {"bondedAtomPairs", "bondedAtomTypes", "bondedAtomOrders"})
+    if (Json::absent(job.get(key))) {
+      field(job,key)=array();
+      if (std::string(key)!="bondedAtomPairs") field(job,key).a.assign(oldBonds,value(std::string(key)=="bondedAtomTypes"?"covale":"?"));
+    }
+  for (size_t i = oldBonds; i < expanded.bonds.size(); ++i) {
+    const auto& bond = expanded.bonds[i];
+    Json pair = array();
+    for (const auto& end : {bond.from,bond.to}) {
+      Json atom = array(); atom.a={value(ids.at(end.asym)),number(end.residue),value(end.atom)}; pair.a.push_back(atom);
+    }
+    field(job,"bondedAtomPairs").a.push_back(pair);
+    field(job,"bondedAtomTypes").a.push_back(value("covale"));
+    field(job,"bondedAtomOrders").a.push_back(value("sing"));
+  }
+  field(job,"userCCD")=value(ccd); erase(job,"crosslinks");
+  for (const auto& note : parsed.notes) fprintf(stderr,"job: %s\n",note.c_str());
+}
+
+inline std::string componentKind(const rfd4p::cif::AtomSite& a, size_t i) {
+  using namespace rfd4p::tables;
+  if (a.chainType[i] == CT_POLYPEPTIDE_L || a.chainType[i] == CT_POLYPEPTIDE_D || a.chainType[i] == CT_CYCLIC_PSEUDO_PEPTIDE)
+    return "protein";
+  if (a.chainType[i] == CT_DNA) return "dna";
+  if (a.chainType[i] == CT_RNA) return "rna";
+  if (a.isPolymer[i]) throw std::runtime_error("Native adapter cannot represent this polymer type: " + a.chemCompType[i]);
+  return "ligand";
+}
+
+struct SourceResidue {
+  std::string chain, kind, code;
+  int label, author;
+  std::string insertion;
+  std::vector<int> atoms;
+};
+
+inline Prepared structural(const Block& block, const Json& control, const Args& args, const fs::path& path) {
+  Prepared out; out.source = block;
+  if (!block.count("atom_site")) throw std::runtime_error("A sequence-only CIF requires folding_input mode=json");
+  auto atoms = rfd4p::cif::readAtomSite(block);
+  if (!atoms.n) throw std::runtime_error("CIF contains no atoms in its first conformer");
+  rfd4p::cif::deriveChemistry(atoms, block);
+  bool observed = false;
+  for (size_t i = 0; i < atoms.n; ++i) observed |= std::isfinite(atoms.x[i]) && std::isfinite(atoms.y[i]) && std::isfinite(atoms.z[i]);
+  if (!observed) throw std::runtime_error("The fully unresolved input has no observed atom sites");
+  // An atom-index annotation cannot survive an implicit model/altloc selection.
+  bool indexed = false;
+  for (const auto& [name, cols] : block) if (cols.count("idx0")) indexed = true;
+  if (indexed && atoms.n != block.at("atom_site").begin()->second.size())
+    throw std::runtime_error("Ambiguous atom indices after CIF model/alternate-location selection");
+  const std::set<std::string> allowedConditions = {"condition_coordinate_1_atom", "condition_CoordinateGroup_1_atom",
+      "condition_InternalCoordinate_1_atom", "condition_sequence_1_residue", "condition_index_1_residue"};
+  for (const auto& [name, cols] : block) {
+    if (name.rfind("condition_", 0) == 0 && !allowedConditions.count(name))
+      throw std::runtime_error("Native folding has no encoder for " + name);
+  }
+  for (const auto& [name, vals] : block.at("atom_site"))
+    if ((name.rfind("condition_", 0) == 0 || name.rfind("mask_", 0) == 0) &&
+        !allowedConditions.count(name) && name != "mask_coordinate_1_atom" && name != "mask_sequence_1_residue" && name != "mask_index_1_residue")
+      throw std::runtime_error("Native folding has no encoder for " + name);
+
+  ComponentSource components(args);
+  std::string userCcd;
+  if (block.count("chem_comp")) {
+    const auto& comp = block.at("chem_comp");
+    if (comp.count("id")) for (const auto& code : comp.at("id")) {
+      Block entry;
+      for (const auto* cat : {"chem_comp", "chem_comp_atom", "chem_comp_bond"}) {
+        auto it = block.find(cat);
+        if (it == block.end()) continue;
+        const char* id = std::string(cat) == "chem_comp" ? "id" : "comp_id";
+        if (!it->second.count(id)) throw std::runtime_error(std::string(cat) + " lacks " + id);
+        for (size_t i = 0; i < it->second.at(id).size(); ++i)
+          if (it->second.at(id)[i] == code)
+            for (const auto& [key, values] : it->second) entry[cat][key].push_back(values[i]);
+      }
+      // A chem_comp identity row alone does not override a complete dictionary.
+      if (entry.count("chem_comp_atom")) userCcd += serialize(entry, code);
+    }
+  }
+  if (!userCcd.empty()) components.addUserCcd(userCcd);
+  std::vector<SourceResidue> residues;
+  std::vector<int> atomResidue(atoms.n);
+  std::map<std::string, std::vector<int>> chainResidues;
+  std::vector<std::string> chainOrder;
+  std::set<std::tuple<std::string, int, std::string, std::string>> seen;
+  const auto starts = rfd4p::cif::residueSegments(atoms);
+  for (size_t r = 0; r + 1 < starts.size(); ++r) {
+    const int first = starts[r];
+    SourceResidue res{atoms.chainId[first], componentKind(atoms, first), atoms.resName[first],
+        atoms.resId[first], atoms.authSeqId[first], atoms.insCode[first], {}};
+    if (!seen.emplace(res.chain, res.label, res.insertion, res.code).second)
+      throw std::runtime_error("Noncontiguous or duplicate CIF residue identity");
+    if (!chainResidues.count(res.chain)) chainOrder.push_back(res.chain);
+    chainResidues[res.chain].push_back((int)residues.size());
+    std::set<std::string> names;
+    for (int i = first; i < starts[r + 1]; ++i) {
+      if (!names.insert(atoms.atomName[i]).second) throw std::runtime_error("Duplicate atom name in CIF residue");
+      res.atoms.push_back(i); atomResidue[i] = (int)residues.size();
+    }
+    residues.push_back(res);
+  }
+  auto bonds = rfd4p::cif::buildBonds(atoms, block);
+  // Keep typed authored edges; inferred polymer edges are also part of the
+  // structural topology. Metal coordination is refused by resolveJson below.
+  Json pairs = array(), orders = array(), types = array();
+  std::vector<int> position(residues.size());
+  for (const auto& [chain, rs] : chainResidues)
+    for (size_t i = 0; i < rs.size(); ++i) position[rs[i]] = (int)i + 1;
+  for (const auto& b : bonds) {
+    int l = atomResidue[b.u], r = atomResidue[b.v];
+    if (l == r) continue;
+    Json pair = array();
+    for (int atom : {b.u, b.v}) {
+      Json end = array(); end.a = {value(atoms.chainId[atom]), number(position[atomResidue[atom]]), value(atoms.atomName[atom])};
+      pair.a.push_back(end);
+    }
+    pairs.a.push_back(pair);
+    orders.a.push_back(value(b.type == 1 ? "sing" : b.type == 2 ? "doub" : b.type == 3 ? "trip" : "?"));
+    types.a.push_back(value(b.type == rfd4p::tables::BT_COORDINATION ? "metalc" : "covale"));
+  }
+  Json sequences = array(), numbering = object(), modelNumbers = object();
+  Json byChain = control.get("chains") ? *control.get("chains") : object();
+  if (!byChain.isObject()) throw std::runtime_error("folding_input chains must be an object");
+  for (const auto& [chain, fields] : byChain.o) if (!chainResidues.count(chain))
+    throw std::runtime_error("folding_input refers to absent chain " + chain);
+  std::vector<double> coordinates(atoms.n * 3, NAN);
+  std::vector<int> group(atoms.n, -1);
+  auto annotation = [&](const char* name, size_t width, auto put) {
+    auto it = block.find(name);
+    if (it == block.end()) return;
+    const auto& c = it->second;
+    if (!c.count("idx0")) throw std::runtime_error(std::string(name) + " lacks idx0");
+    std::set<int> indices;
+    for (size_t row = 0; row < c.at("idx0").size(); ++row) {
+      int i = integer(number(jsNumberOf(c.at("idx0")[row])), "annotation idx0");
+      if (i >= (int)atoms.n || !indices.insert(i).second) throw std::runtime_error("Ambiguous atom indices in coordinate annotation");
+      for (size_t k = 0; k < width; ++k) {
+        const auto key = width == 1 ? "val" : "val" + std::to_string(k);
+        if (!c.count(key)) throw std::runtime_error(std::string(name) + " lacks " + key);
+        put(i, k, c.at(key)[row]);
+      }
+    }
+  };
+  annotation("condition_coordinate_1_atom", 3, [&](int i, int k, const std::string& s) { coordinates[3*i+k] = absent(s) ? NAN : jsNumberOf(s); });
+  const auto annotations = rfd4p::cif::readAnnotations(atoms, block, atoms.selected);
+  if (block.at("atom_site").count("mask_coordinate_1_atom")) {
+    auto it = annotations.floats.find("condition_coordinate_1_atom");
+    if (it != annotations.floats.end()) coordinates = it->second;
+  }
+  annotation("condition_CoordinateGroup_1_atom", 1, [&](int i, int, const std::string& s) { group[i] = integer(number(jsNumberOf(s)), "coordinate group", -1); });
+  std::vector<double> internal(atoms.n * 3, NAN);
+  annotation("condition_InternalCoordinate_1_atom", 3, [&](int i, int k, const std::string& s) { internal[3*i+k] = absent(s) ? NAN : jsNumberOf(s); });
+  std::map<std::string, std::set<int>> frames;
+  for (size_t i = 0; i < atoms.n; ++i) {
+    int finite = 0, missing = 0;
+    for (int k = 0; k < 3; ++k) { finite += std::isfinite(coordinates[3*i+k]); missing += std::isnan(coordinates[3*i+k]); }
+    if (finite != 3 && missing != 3) throw std::runtime_error("Partially defined coordinate annotation");
+    if (!block.count("condition_CoordinateGroup_1_atom")) group[i] = finite == 3 ? 0 : -1;
+    if ((group[i] == 0) != (finite == 3)) throw std::runtime_error("Coordinate group 0 must match absolute coordinate targets");
+    if (group[i] <= 0) {
+      for (int k = 0; k < 3; ++k) if (!std::isnan(internal[3*i+k])) throw std::runtime_error("Internal coordinates outside internal group");
+    } else {
+      bool none = true;
+      for (int k = 0; k < 3; ++k) none &= std::isnan(internal[3*i+k]);
+      const double xyz[] = {atoms.x[i], atoms.y[i], atoms.z[i]};
+      for (int k = 0; k < 3; ++k) {
+        coordinates[3*i+k] = none ? xyz[k] : internal[3*i+k];
+        if (!std::isfinite(coordinates[3*i+k])) throw std::runtime_error("Incomplete internal coordinate targets");
+      }
+    }
+    if (group[i] >= 0) frames[atoms.chainId[i]].insert(group[i]);
+  }
+  for (const auto& [chain, groups] : frames) if (groups.size() > 1)
+    throw std::runtime_error("Chain " + chain + " has multiple independent coordinate frames");
+
+  for (const auto& chain : chainOrder) {
+    const auto& rs = chainResidues.at(chain);
+    const auto kind = residues[rs[0]].kind;
+    Json body = object(), entry = object(), numbers = array(), models = array(), modifications = array(), codes = array();
+    field(body, "id") = value(chain);
+    std::string sequence;
+    int modelIndex = 1;
+    for (size_t p = 0; p < rs.size(); ++p) {
+      const auto& r = residues[rs[p]];
+      if (r.kind != kind) throw std::runtime_error("Mixed polymer kinds within chain " + chain);
+      numbers.a.push_back(number(r.author));
+      if (p) {
+        const auto& prev = residues[rs[p-1]];
+        bool linked = false;
+        const std::string tail = kind == "protein" ? "C" : "O3'", head = kind == "protein" ? "N" : "P";
+        for (const auto& b : bonds) if (b.type == 1) {
+          auto match = [&](int l, int rr) { return atomResidue[l] == rs[p-1] && atomResidue[rr] == rs[p] && atoms.atomName[l] == tail && atoms.atomName[rr] == head; };
+          linked |= match(b.u, b.v) || match(b.v, b.u);
+        }
+        modelIndex += linked ? 1 : std::max(1, r.label - prev.label);
+      }
+      models.a.push_back(number(modelIndex));
+      if (kind == "ligand") { codes.a.push_back(value(r.code)); continue; }
+      char letter = 'X';
+      bool modified = true;
+      if (kind == "protein") {
+        const auto aa = aminoAcids().find(r.code);
+        if (aa != aminoAcids().end()) { letter = aa->second; modified = false; }
+        else if (r.code == "UNK") modified = false;
+      } else {
+        std::string base = kind == "dna" && r.code.size() == 2 && r.code[0] == 'D' ? r.code.substr(1) : r.code;
+        letter = 'N';
+        if (base.size() == 1 && std::string(kind == "dna" ? "ACGTN" : "ACGUN").find(base[0]) != std::string::npos) {
+          letter = base[0]; modified = false;
+        }
+      }
+      if (modified) {
+        auto component = components.get(r.code);
+        // AtomWorks-written CCDs can omit one_letter_code and parent fields.
+        // Reuse the native parent table while retaining the authored component.
+        auto parent = component.parent;
+        if (parent.empty() && kind == "protein" && modifiedParents().count(r.code))
+          parent = modifiedParents().at(r.code);
+        if (const char base = parentLetter(parent, kind)) letter = base;
+        else if (component.oneLetter.size() == 1) letter = component.oneLetter[0];
+        Json modification = object();
+        field(modification, kind == "protein" ? "ptmType" : "modificationType") = value(r.code);
+        field(modification, kind == "protein" ? "ptmPosition" : "basePosition") = number(p+1);
+        modifications.a.push_back(modification);
+      }
+      sequence += letter;
+    }
+    if (kind == "ligand") field(body, "ccdCodes") = codes;
+    else {
+      field(body, "sequence") = value(sequence);
+      field(body, "modifications") = modifications;
+      if (kind != "dna") field(body, "unpairedMsa") = value("");
+      if (kind == "protein") { field(body, "pairedMsa") = value(""); field(body, "templates") = array(); }
+      field(numbering, chain) = numbers; field(modelNumbers, chain) = models;
+    }
+    if (frames.count(chain)) {
+      if (kind != "protein") throw std::runtime_error("Coordinate templates select non-protein chain " + chain);
+      Block templ;
+      templ["entity_poly"] = {{"entity_id", {"1"}}, {"type", {"polypeptide(L)"}}};
+      templ["struct_asym"] = {{"id", {chain}}, {"entity_id", {"1"}}};
+      Json query = array();
+      for (size_t p = 0; p < rs.size(); ++p) {
+        const auto& r = residues[rs[p]];
+        templ["entity_poly_seq"]["entity_id"].push_back("1");
+        templ["entity_poly_seq"]["num"].push_back(std::to_string(p+1));
+        templ["entity_poly_seq"]["mon_id"].push_back(r.code);
+        bool selected = false;
+        for (int atom : r.atoms) {
+          if (!std::isfinite(coordinates[3*atom])) continue;
+          const std::string name = atoms.atomName[atom];
+          if (name == "OXT") continue;
+          const size_t sourceRow = atoms.selected[atom];
+          for (const auto& [col, vals] : block.at("atom_site"))
+            if (col.rfind("condition_", 0) && col.rfind("mask_", 0) && col.rfind("annotation_", 0))
+              templ["atom_site"][col].push_back(vals[sourceRow]);
+          auto& sites = templ["atom_site"];
+          const size_t row = sites.begin()->second.size() - 1;
+          auto set = [&](const std::string& key, const std::string& v) { sites[key].resize(row+1, "?"); sites[key][row] = v; };
+          set("label_seq_id", std::to_string(p+1)); set("auth_seq_id", std::to_string(p+1)); set("label_entity_id", "1");
+          set("occupancy", "1"); set("B_iso_or_equiv", "0");
+          for (int k = 0; k < 3; ++k) set(std::string("Cartn_") + "xyz"[k], dump(number(coordinates[3*atom+k])));
+          selected = true;
+        }
+        if (selected) query.a.push_back(number(p));
+      }
+      if (query.a.empty()) throw std::runtime_error("No encodable template atoms in chain " + chain);
+      Json t = object();
+      field(t, "mmcif") = value(serialize(templ, "coordinate_target"));
+      field(t, "queryIndices") = query; field(t, "templateIndices") = query; field(t, "coordinateTarget") = boolean(true);
+      field(body, "templates").a.push_back(t);
+    }
+    if (block.count("msa_paths_by_chain_id") && block.at("msa_paths_by_chain_id").count(chain))
+      field(body, "unpairedMsaPath") = value(block.at("msa_paths_by_chain_id").at(chain).at(0)), erase(body, "unpairedMsa");
+    if (const auto* fields = byChain.get(chain)) {
+      std::set<std::string> allowed{"description"};
+      if (kind == "protein" || kind == "rna") { allowed.insert("unpairedMsa"); allowed.insert("unpairedMsaPath"); }
+      if (kind == "protein") { allowed.insert("pairedMsa"); allowed.insert("pairedMsaPath"); allowed.insert("templates"); }
+      keys(*fields, allowed, "folding_input chain " + chain);
+      for (const auto& [key, v] : fields->o) {
+        if ((key == "unpairedMsa" || key == "unpairedMsaPath") && block.count("msa_paths_by_chain_id") && block.at("msa_paths_by_chain_id").count(chain))
+          throw std::runtime_error("MSA specified in two categories for chain " + chain);
+        if (key == "templates" && frames.count(chain) && v.isArray()) {
+          auto& list = field(body, key); list.a.insert(list.a.end(), v.a.begin(), v.a.end());
+        } else field(body, key) = v;
+        if (key == "unpairedMsaPath") erase(body, "unpairedMsa");
+        if (key == "pairedMsaPath") erase(body, "pairedMsa");
+      }
+    }
+    field(entry, kind) = body; sequences.a.push_back(entry);
+  }
+  if (block.count("template_hits_by_chain_id"))
+    throw std::runtime_error("Native resident API needs resolved external templates in folding_input; template-hit search files are not supported yet");
+  auto& job = out.job;
+  field(job, "name") = value(path.stem().string()); field(job, "dialect") = value("alphafold3"); field(job, "version") = number(4);
+  field(job, "sequences") = sequences;
+  field(job, "modelSeeds") = array(); field(job, "modelSeeds").a.push_back(number(0));
+  field(job, "residueNumbering") = numbering; field(job, "modelResidueNumbering") = modelNumbers;
+  field(job, "bondedAtomPairs") = pairs; field(job, "bondedAtomTypes") = types; field(job, "bondedAtomOrders") = orders;
+  field(job, "_bondsAreTopology") = boolean(true);
+  if (!userCcd.empty()) field(job, "userCCD") = value(userCcd);
+  for (const auto* key : {"name", "modelSeeds", "constraints", "crosslinks"})
+    if (const auto* v = control.get(key)) field(job, key) = *v;
+  return out;
+}
+
+inline Prepared prepare(const fs::path& source, const Args& args) {
+  const std::string text = read(source);
+  Prepared result;
+  if (source.extension() == ".json") result.job = json(text);
+  else {
+    const auto block = cif(text);
+    const auto [mode, payload] = controls(block);
+    if (mode == "json") {
+      if (block.size() != 1) throw std::runtime_error("JSON-mode CIF must contain only folding_input");
+      result.job = payload;
+    } else result = structural(block, payload, args, source);
+  }
+  auto& job = result.job;
+  if (!args.option("name").empty()) field(job, "name") = value(args.option("name"));
+  const auto name = string(job.get("name"), "name");
+  if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\\r\n") != std::string::npos)
+    throw std::runtime_error("Job name must be a nonempty filename without path separators");
+  if (!args.option("seed").empty()) {
+    Json seed = number(jsNumberOf(args.option("seed")));
+    integer(seed, "seed"); field(job, "modelSeeds") = array(); field(job, "modelSeeds").a.push_back(seed);
+  }
+  auto* seeds = job.get("modelSeeds");
+  if (!seeds || !seeds->isArray() || seeds->a.size() != 1) throw std::runtime_error("Give one seed per native fold");
+  integer(seeds->a[0], "model seed");
+  resolveJson(job, source, args.option("family", "alphafold3"));
+  expandCrosslinks(job);
+  return result;
+}
+}  // namespace lf::input

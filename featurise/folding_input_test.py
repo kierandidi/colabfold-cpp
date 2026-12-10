@@ -1,0 +1,201 @@
+"""CPU boundary contract tests: run with the newly built common binary."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import os
+import unittest
+
+ROOT = Path(__file__).resolve().parent
+BINARY = Path(os.environ.get('LOCALFOLD_TEST_NATIVE', ROOT / 'featurise')).absolute()
+CIF = '''data_input
+loop_
+_entity_poly.entity_id
+_entity_poly.type
+1 'polypeptide(L)'
+loop_
+_struct_asym.id
+_struct_asym.entity_id
+X 1
+loop_
+_entity_poly_seq.entity_id
+_entity_poly_seq.num
+_entity_poly_seq.mon_id
+1 1 ALA
+1 2 GLY
+loop_
+_atom_site.id
+_atom_site.group_PDB
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.auth_seq_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+1 ATOM N N ALA X 1 1 101 0 0 0 1 0
+2 ATOM C CA ALA X 1 1 101 1.4 0 0 1 0
+3 ATOM C C ALA X 1 1 101 2.4 1 0 1 0
+4 ATOM O O ALA X 1 1 101 2.4 2.2 0 1 0
+5 ATOM C CB ALA X 1 1 101 1.4 -1 1 1 0
+6 ATOM N N GLY X 1 2 102 3.5 0.8 0 1 0
+7 ATOM C CA GLY X 1 2 102 4.5 1.7 0 1 0
+8 ATOM C C GLY X 1 2 102 5.8 1 0 1 0
+9 ATOM O O GLY X 1 2 102 6.6 1.7 0 1 0
+#
+'''
+
+
+def request():
+    return dict(name='test', modelSeeds=[7], dialect='alphafold3', version=4,
+                sequences=[{'protein':dict(id='X',sequence='AG',unpairedMsa='',pairedMsa='',templates=[])}])
+
+
+def transport(job, mode='json'):
+    return f'data_request\n_folding_input.version 1\n_folding_input.mode {mode}\n_folding_input.json\n;{json.dumps(job)}\n;\n'
+
+
+class BoundaryTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.addCleanup(self.temporary.cleanup)
+        self.count=0
+
+    def prepare(self, contents, suffix='.json', model='alphafold3', error=None, flags=()):
+        source=self.root/f'input{suffix}'
+        source.write_text(json.dumps(contents) if isinstance(contents,dict) else contents)
+        self.count += 1
+        dest=self.root/f'prepared{self.count}'
+        proc=subprocess.run([str(BINARY),'prepare-input',f'--input={source}',f'--out={dest}',f'--family={model}',*flags],capture_output=True,text=True)
+        if error:
+            self.assertNotEqual(proc.returncode,0)
+            self.assertIn(error,proc.stderr)
+            return
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        return json.loads((dest/'job.json').read_text())
+
+    def test_json_cif_same_controls(self):
+        job=request()
+        job['sequences'][0]['protein']['sequence']='KS'
+        job.update(constraints=[dict(contact=dict(token1=['X',1],token2=['X',2],maxDistance=8))],
+                   crosslinks=[dict(name='DSSO',residue_pairs=[[['X',1],['X',2]]])],
+                   bondedAtomPairs=[[['X',1,'C'],['X',2,'N']]],bondedAtomTypes=['covale'],bondedAtomOrders=['sing'])
+        for model in ['alphafold3','openbind0','boltz2','intellifold2','rosettafold3','chai1','protenix2','mol1','opendde','opendde_v2','bioemu2']:
+            with self.subTest(model=model):
+                self.assertEqual(self.prepare(job,model=model),self.prepare(transport(job),'.cif',model))
+
+    def test_file_backed_controls(self):
+        (self.root/'msa.a3m').write_text('>query\nAG\n>hit\nA-\n')
+        (self.root/'hit.cif').write_text(CIF)
+        (self.root/'user.cif').write_text('data_CUS\n_chem_comp.id CUS\n')
+        job=request(); b=job['sequences'][0]['protein']; del b['unpairedMsa']
+        b['unpairedMsaPath']='msa.a3m'; b['templates']=[dict(mmcifPath='hit.cif',queryIndices=[0,1],templateIndices=[0,1])]
+        job['userCCDPath']='user.cif'
+        out=self.prepare(job)
+        self.assertEqual(out['sequences'][0]['protein']['unpairedMsa'],(self.root/'msa.a3m').read_text())
+        self.assertEqual(out['sequences'][0]['protein']['templates'][0]['mmcif'],CIF)
+        self.assertNotIn('userCCDPath',out)
+        self.assertEqual(self.prepare(transport(job),'.cif'),out)
+
+    def test_structural_sequence_numbering(self):
+        out=self.prepare(CIF,'.cif')
+        self.assertEqual(out['sequences'][0]['protein']['sequence'],'AG')
+        self.assertEqual(out['residueNumbering'],{'X':[101,102]})
+        self.assertTrue(out['_bondsAreTopology'])
+        self.assertEqual(out['bondedAtomPairs'],[[['X',1,'C'],['X',2,'N']]])
+
+    def test_modified_parent_and_crop_gap(self):
+        source = ROOT / 'fixtures' / 'modified_backbone_gap.cif'
+        out = self.prepare(source.read_text(), '.cif')
+        protein, = out['sequences']
+        self.assertEqual(protein['protein']['sequence'], 'AGSTDA')
+        self.assertEqual(protein['protein']['modifications'], [
+            dict(ptmType='SEP', ptmPosition=3), dict(ptmType='TPO', ptmPosition=4)])
+        self.assertEqual(out['modelResidueNumbering'], {'A': [1, 2, 3, 4, 5, 9]})
+        self.assertEqual(out['bondedAtomPairs'], [
+            [['A', i, 'C'], ['A', i + 1, 'N']] for i in range(1, 5)])
+
+    def test_coordinate_template_is_sparse(self):
+        out=self.prepare(CIF+'''loop_
+_condition_coordinate_1_atom.idx0
+_condition_coordinate_1_atom.val0
+_condition_coordinate_1_atom.val1
+_condition_coordinate_1_atom.val2
+1 10 20 30
+6 40 50 60
+''','.cif')
+        t,=out['sequences'][0]['protein']['templates']
+        self.assertEqual(t['queryIndices'],[0,1]); self.assertTrue(t['coordinateTarget'])
+        self.assertIn('10',t['mmcif']); self.assertIn('40',t['mmcif'])
+        # Only selected CA atoms are present, while the complete sequence remains.
+        self.assertEqual(t['mmcif'].count(' CA '),2)
+        self.assertNotIn(' CB ',t['mmcif'])
+
+    def test_authored_stereochemistry(self):
+        # Independently assigned by RDKit AssignStereochemistryFrom3D: R.
+        # Mirroring x changes it to S; omitting an explicit neighbor is not a
+        # representable authored reference, even if a tag is present.
+        for mirror, tag, omit, error in [
+                (False, 'R', False, None), (True, 'S', False, None),
+                (False, 'S', False, 'conflicts'),
+                (False, 'R', True, 'four explicit')]:
+            with self.subTest(mirror=mirror, tag=tag, omit=omit):
+                atoms = [('C', 'C', 0, 0, 0), ('F', 'F', 1, -1, -1),
+                         ('CL', 'Cl', -1, 1, -1), ('BR', 'Br', -1, -1, 1),
+                         ('I', 'I', 1, 1, 1)]
+                if omit:
+                    atoms = [a for a in atoms if a[0] != 'F']
+                ccd = 'data_STER\n_chem_comp.id STER\n_chem_comp.type NON-POLYMER\n'
+                ccd += ('loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n'
+                        '_chem_comp_atom.charge\n_chem_comp_atom.pdbx_stereo_config\n'
+                        '_chem_comp_atom.pdbx_model_Cartn_x_ideal\n'
+                        '_chem_comp_atom.pdbx_model_Cartn_y_ideal\n'
+                        '_chem_comp_atom.pdbx_model_Cartn_z_ideal\n')
+                for name, element, x, y, z in atoms:
+                    ccd += f'{name} {element} 0 {tag if name == "C" else "N"} {(-x if mirror else x)} {y} {z}\n'
+                ccd += ('loop_\n_chem_comp_bond.atom_id_1\n_chem_comp_bond.atom_id_2\n'
+                        '_chem_comp_bond.value_order\n')
+                ccd += ''.join(f'C {a[0]} SING\n' for a in atoms[1:])
+                job = request()
+                job['sequences'] = [{'ligand': dict(id='L', ccdCodes=['STER'])}]
+                job['userCCD'] = ccd
+                self.prepare(job, error=error)
+
+    def test_direct_native_reader_refuses_typed_coordination(self):
+        job = request()
+        job.update(bondedAtomPairs=[[['X', 1, 'C'], ['X', 2, 'N']]],
+                   bondedAtomTypes=['metalc'], bondedAtomOrders=['sing'])
+        source = self.root / 'typed.json'
+        source.write_text(json.dumps(job))
+        result = subprocess.run([str(BINARY), 'af3-featurise', str(self.root / 'features'),
+                                 '--no-weights', '--family=af3', f'--job={source}'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('coordination', result.stderr)
+
+    def test_refusals(self):
+        cases=[]
+        for field in ['unpairedMsa','pairedMsa','templates']:
+            job=request();job['sequences'][0]['protein'][field]=None
+            cases.append((job,'requests a database search'))
+        job=request();job['sequences'][0]['protein']['unpairedMsa']='>q\nAG\n>bad\nAAA\n';cases.append((job,'aligned length 3'))
+        job=request();job['bondedAtomPairs']=[[['X',1,'SG'],['X',2,'N']]];job['bondedAtomTypes']=['metalc'];cases.append((job,'coordination'))
+        job=request();job['modelSeeds']=[1,2];cases.append((job,'one seed'))
+        job=request();job['name']='../bad';cases.append((job,'filename'))
+        for contents,error in cases:
+            with self.subTest(error=error): self.prepare(contents,error=error)
+        self.prepare('{"name":"one","name":"two"}',error='Duplicate JSON key')
+        for bad,error in [(transport(request()).replace('version 1','version 2'),'Unsupported folding_input version'),
+                          (transport(request())+'_atom_site.id 1\n','must contain only folding_input'),
+                          (CIF+'loop_\n_extra.a\n_extra.b\n1\n','Incomplete CIF loop'),
+                          (CIF+"_extra.a 'unterminated",'Unterminated CIF quoted value'),
+                          (CIF+'_extra.a\n;unterminated','Unterminated CIF multiline value')]:
+            self.prepare(bad,'.cif',error=error)
+
+
+if __name__=='__main__': unittest.main(verbosity=2)
