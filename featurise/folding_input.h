@@ -297,12 +297,24 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   // Keep typed authored edges; inferred polymer edges are also part of the
   // structural topology. Metal coordination is refused by resolveJson below.
   Json pairs = array(), orders = array(), types = array();
+  const auto model = args.option("family", "alphafold3");
+  std::set<std::pair<int, int>> residuePairs;
   std::vector<int> position(residues.size());
   for (const auto& [chain, rs] : chainResidues)
     for (size_t i = 0; i < rs.size(); ++i) position[rs[i]] = (int)i + 1;
   for (const auto& b : bonds) {
     int l = atomResidue[b.u], r = atomResidue[b.v];
     if (l == r) continue;
+    if (ef2(model) && b.type != rfd4p::tables::BT_ANY && b.type != rfd4p::tables::BT_SINGLE)
+      throw std::runtime_error(model + " supports only single inter-residue bonds");
+    // These families retain standard proteins as one token per residue.
+    if ((model == "boltz2" || model == "chai1" || model == "bioemu2") &&
+        residues[l].kind == "protein" && residues[r].kind == "protein" &&
+        aminoAcids().count(residues[l].code) && aminoAcids().count(residues[r].code) &&
+        !residuePairs.insert(std::minmax(l, r)).second)
+      throw std::runtime_error(model + " cannot represent multiple atom links between residue pair " +
+          residues[l].chain + ":" + std::to_string(residues[l].author) + " and " +
+          residues[r].chain + ":" + std::to_string(residues[r].author) + ": they collapse onto one token bond");
     Json pair = array();
     for (int atom : {b.u, b.v}) {
       Json end = array(); end.a = {value(atoms.chainId[atom]), number(position[atomResidue[atom]]), value(atoms.atomName[atom])};

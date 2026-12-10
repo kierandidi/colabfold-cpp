@@ -213,6 +213,50 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(out['bondedAtomPairs'], [
             [['A', i, 'C'], ['A', i + 1, 'N']] for i in range(1, 5)])
 
+    def test_structural_link_capabilities(self):
+        source = CIF.replace('ALA', 'CYS').replace('GLY', 'CYS')
+        source = source.replace('6 ATOM', '10 ATOM S SG CYS X 1 1 101 2 -2 1 1 0\n6 ATOM')
+        source = source.replace('#\n', '11 ATOM C CB CYS X 1 2 102 4 -1 1 1 0\n'
+                                '12 ATOM S SG CYS X 1 2 102 4 -2 1 1 0\n#\n')
+        def link(order='sing', reverse=False):
+            ends = ['X CYS 1 SG', 'X CYS 2 SG']
+            if reverse:
+                ends.reverse()
+            return ('loop_\n_struct_conn.conn_type_id\n'
+                    '_struct_conn.ptnr1_label_asym_id\n_struct_conn.ptnr1_label_comp_id\n'
+                    '_struct_conn.ptnr1_label_seq_id\n_struct_conn.ptnr1_label_atom_id\n'
+                    '_struct_conn.ptnr2_label_asym_id\n_struct_conn.ptnr2_label_comp_id\n'
+                    '_struct_conn.ptnr2_label_seq_id\n_struct_conn.ptnr2_label_atom_id\n'
+                    f'_struct_conn.pdbx_value_order\ncovale {ends[0]} {ends[1]} {order}\n')
+
+        for model in ('boltz2', 'chai1', 'bioemu2'):
+            with self.subTest(model=model):
+                ordinary = self.prepare(source, '.cif', model)
+                self.assertEqual(len(ordinary['bondedAtomPairs']), 1)
+                for reverse in (False, True):
+                    self.prepare(source + link(reverse=reverse), '.cif', model,
+                                 error='cannot represent multiple atom links')
+                # A single disulfide is distinct when the peptide link is absent.
+                unlinked = '\n'.join(row for row in source.splitlines()
+                                     if not row.startswith('3 ATOM C C ')) + '\n'
+                single = self.prepare(unlinked + link(), '.cif', model)
+                self.assertEqual(single['bondedAtomPairs'], [[['X', 1, 'SG'], ['X', 2, 'SG']]])
+                # Modified residues can have separate atom tokens.
+                self.prepare((ROOT / 'fixtures/modified_backbone_gap.cif').read_text(), '.cif', model)
+                job = self.prepare(source + link(), '.cif')
+                job.pop('_bondsAreTopology')
+                self.assertEqual(self.prepare(job, model=model), self.prepare(transport(job), '.cif', model))
+
+        for model in ('esmfold2', 'esmfold2_1', 'esmfold2_fast', 'esmfold2_1_fast',
+                      'esmfold2_lm300m', 'esmfold2_lm600m'):
+            for order in ('sing', 'doub', 'trip'):
+                with self.subTest(model=model, order=order):
+                    self.prepare(source + link(order), '.cif', model,
+                                 error=None if order == 'sing' else 'supports only single inter-residue bonds')
+                    job = self.prepare(source + link(order), '.cif')
+                    job.pop('_bondsAreTopology')
+                    self.assertEqual(self.prepare(job, model=model), self.prepare(transport(job), '.cif', model))
+
     def test_coordinate_template_is_sparse(self):
         out=self.prepare(CIF+'''loop_
 _condition_coordinate_1_atom.idx0
