@@ -206,6 +206,30 @@ struct SourceResidue {
   std::vector<int> atoms;
 };
 
+inline void validateAtomIdentities(const rfd4p::cif::AtomSite& atoms, const ComponentSource& components,
+                                   const std::string& model) {
+  std::map<std::pair<std::string, bool>, Component> references;
+  const auto& standard = standardComponentTexts();
+  for (size_t i = 0; i < atoms.n; ++i) {
+    const auto& code = atoms.resName[i];
+    // Canonical polymers use fixed exporter tables; BioEmu also uses these for
+    // canonical CCD ligands. All other entries follow ComponentSource precedence.
+    const bool fixed = standard.count(code) && (atoms.isPolymer[i] || model == "bioemu2");
+    const auto key = std::make_pair(code, fixed);
+    auto entry = references.find(key);
+    if (entry == references.end())
+      entry = references.emplace(key, fixed ? parseCcdComponent(standard.at(code)) : components.get(code)).first;
+    const auto& graph = entry->second.graph;
+    const auto found = std::find(graph.names.begin(), graph.names.end(), atoms.atomName[i]);
+    // Subsets are valid. Do not equate reaction-dependent charges or accept an
+    // alt_atom_id that the sequence/export path cannot map back to its source.
+    if (found == graph.names.end() || upper(graph.elements[found - graph.names.begin()]) != upper(atoms.element[i]))
+      throw std::runtime_error("atom_site chemistry at " + atoms.chainId[i] + ":" + std::to_string(atoms.resId[i]) +
+          " " + code + ":" + atoms.atomName[i] + " (" + atoms.element[i] + ") conflicts with its component definition: " +
+          (found == graph.names.end() ? "unknown atom name" : "element mismatch"));
+  }
+}
+
 inline Prepared structural(const Block& block, const Json& control, const Args& args, const fs::path& path) {
   Prepared out; out.source = block;
   if (!block.count("atom_site")) throw std::runtime_error("A sequence-only CIF requires folding_input mode=json");
@@ -247,6 +271,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     }
   }
   if (!userCcd.empty()) components.addUserCcd(userCcd);
+  validateAtomIdentities(atoms, components, args.option("family", "alphafold3"));
   std::vector<SourceResidue> residues;
   std::vector<int> atomResidue(atoms.n);
   std::map<std::string, std::vector<int>> chainResidues;

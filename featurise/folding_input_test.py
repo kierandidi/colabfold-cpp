@@ -133,6 +133,74 @@ class BoundaryTest(unittest.TestCase):
         self.assertTrue(out['_bondsAreTopology'])
         self.assertEqual(out['bondedAtomPairs'],[[['X',1,'C'],['X',2,'N']]])
 
+    def test_structural_atom_identity(self):
+        def definition(code, atoms, bonds=(), parent='ALA'):
+            text = (f'_chem_comp.id {code}\n_chem_comp.type "L-PEPTIDE LINKING"\n'
+                    f"_chem_comp.mon_nstd_parent_comp_id {parent}\n#\nloop_\n"
+                    '_chem_comp_atom.comp_id\n_chem_comp_atom.atom_id\n_chem_comp_atom.alt_atom_id\n'
+                    '_chem_comp_atom.type_symbol\n_chem_comp_atom.charge\n'
+                    '_chem_comp_atom.model_Cartn_x\n_chem_comp_atom.model_Cartn_y\n_chem_comp_atom.model_Cartn_z\n')
+            text += ''.join(f'{code} {name} {alias} {element} 0 {i} 0 0\n'
+                            for i, (name, alias, element) in enumerate(atoms))
+            if bonds:
+                text += ('#\nloop_\n_chem_comp_bond.comp_id\n_chem_comp_bond.atom_id_1\n'
+                         '_chem_comp_bond.atom_id_2\n_chem_comp_bond.value_order\n')
+                text += ''.join(f'{code} {a} {b} {order}\n' for a, b, order in bonds)
+            return text + '#\n'
+
+        ca_only = '\n'.join(line for line in CIF.splitlines() if ' ATOM ' not in line or ' CA ' in line) + '\n'
+        custom = ca_only.replace('ALA', 'CUS').replace('C CA CUS', 'C XYZ CUS')
+        mse = CIF.replace('ALA', 'MSE').replace('C CB MSE', 'SE SE MSE')
+        mse += definition('MSE', [(a, a, e) for a, e in (
+            ('N', 'N'), ('CA', 'C'), ('C', 'C'), ('O', 'O'), ('CB', 'C'), ('CG', 'C'), ('SE', 'SE'), ('CE', 'C'))],
+            [('N', 'CA', 'SING'), ('CA', 'C', 'SING'), ('C', 'O', 'DOUB'), ('CA', 'CB', 'SING'),
+             ('CB', 'CG', 'SING'), ('CG', 'SE', 'SING'), ('SE', 'CE', 'SING')], parent='MET')
+        neutral_n = CIF.replace('_atom_site.B_iso_or_equiv\n', '_atom_site.B_iso_or_equiv\n_atom_site.pdbx_formal_charge\n')
+        neutral_n = '\n'.join(line + ' 0' if ' ATOM ' in line else line for line in neutral_n.splitlines()) + '\n'
+        neutral_n += definition('GLY', [(a, a, e) for a, e in (
+            ('N', 'N'), ('CA', 'C'), ('C', 'C'), ('O', 'O'))],
+            [('N', 'CA', 'SING'), ('CA', 'C', 'SING'), ('C', 'O', 'DOUB')], parent='GLY').replace(
+                'GLY N N N 0 0 0 0', 'GLY N N N 1 0 0 0')
+        invalid = CIF.replace('ALA', 'ASP').replace('C CB ASP', 'C XYZ ASP')
+        invalid = invalid.replace('_atom_site.B_iso_or_equiv\n', '_atom_site.B_iso_or_equiv\n_atom_site.auth_atom_id\n')
+        # The real invalid control labels carbon XYZ while its author name is CG.
+        invalid = '\n'.join(line + ' ' + ('CG' if ' XYZ ' in line else line.split()[3])
+                            if ' ATOM ' in line else line for line in invalid.splitlines()) + '\n'
+        cases = [
+            ('unknown_name', invalid, 'ASP:XYZ'),
+            ('wrong_element', CIF.replace('C CA ALA', 'SE CA ALA'), 'element mismatch'),
+            ('mse_selenium', mse, None),
+            ('custom_atom', custom + definition('CUS', [('XYZ', 'XYZ', 'C')]), None),
+            ('custom_alias', custom + definition('CUS', [('C1', 'XYZ', 'C')]), 'CUS:XYZ'),
+            ('canonical_name_shadow', ca_only.replace('C CA ALA', 'C XYZ ALA') +
+             definition('ALA', [('XYZ', 'XYZ', 'C')]), 'ALA:XYZ'),
+            ('canonical_element_shadow', ca_only.replace('C CA ALA', 'SE CA ALA') +
+             definition('ALA', [('CA', 'CA', 'SE')]), 'element mismatch'),
+            ('missing_backbone', ca_only, None),
+            ('crop_gap', ca_only.replace('GLY X 1 2 102', 'GLY X 1 9 109'), None),
+            ('terminal_atom', CIF.replace('#\n', '10 ATOM O OXT GLY X 1 2 102 7 2 0 1 0\n#\n'), None),
+            ('neutral_product_nitrogen', neutral_n, None),
+        ]
+        for label, source, error in cases:
+            for model in ('alphafold3', 'bioemu2'):
+                with self.subTest(case=label, model=model):
+                    out = self.prepare(source, '.cif', model, error=error)
+                    if label == 'mse_selenium':
+                        self.assertEqual(out['sequences'][0]['protein']['modifications'],
+                                         [dict(ptmType='MSE', ptmPosition=1)])
+                        self.assertRegex(out['userCCD'], r'(?m)^SE SE 0 MSE .* SE[ \t]*$')
+        # MSE has a bundled RFD4 definition, but modified-residue exporters use
+        # the supplied dictionary. It must not be shadowed by that other table.
+        dictionary = self.root / 'mse.cif'
+        definition_start = mse.index('_chem_comp.id')
+        dictionary.write_text('data_MSE\n' + mse[definition_start:].replace('MSE SE SE SE', 'MSE SE SE S'))
+        self.prepare(mse[:definition_start], '.cif', 'bioemu2', error='element mismatch',
+                     flags=[f'--ccd={dictionary}'])
+        dictionary.write_text('data_ALA\n' + definition('ALA', [('XYZ', 'XYZ', 'C')]))
+        self.prepare(ca_only.replace('C CA ALA', 'C XYZ ALA'), '.cif', 'bioemu2', error='ALA:XYZ',
+                     flags=[f'--ccd={dictionary}'])
+        self.prepare(ca_only, '.cif', 'bioemu2', flags=[f'--ccd={dictionary}'])
+
     def test_modified_parent_and_crop_gap(self):
         source = ROOT / 'fixtures' / 'modified_backbone_gap.cif'
         out = self.prepare(source.read_text(), '.cif')
