@@ -107,6 +107,9 @@ inline void resolveJson(Json& job, const fs::path& source, const std::string& mo
         auto block = cif(text);
         if (!block.count("atom_site")) throw std::runtime_error("Template has no atom sites");
         const auto *q = t.get("queryIndices"), *ti = t.get("templateIndices");
+        // Match the common reader's AlphaFold < 3.0.4 empty-map compatibility.
+        static const Json emptyIndices = array();
+        if (ti && ti->isNull() && q && q->isArray() && q->a.empty()) ti = &emptyIndices;
         if (!q || !ti || !q->isArray() || !ti->isArray() || q->a.size() != ti->a.size())
           throw std::runtime_error("Template queryIndices and templateIndices must be two lists of one length");
         std::set<int> queries, targets;

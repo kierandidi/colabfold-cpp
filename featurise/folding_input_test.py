@@ -103,6 +103,12 @@ class BoundaryTest(unittest.TestCase):
         self.assertNotIn('userCCDPath',out)
         self.assertEqual(self.prepare(transport(job),'.cif'),out)
 
+    def test_legacy_empty_template_mapping(self):
+        job = request()
+        job['sequences'][0]['protein']['templates'] = [
+            dict(mmcif=CIF, queryIndices=[], templateIndices=None)]
+        self.assertEqual(self.prepare(job), self.prepare(transport(job), '.cif'))
+
     def test_structural_sequence_numbering(self):
         out=self.prepare(CIF,'.cif')
         self.assertEqual(out['sequences'][0]['protein']['sequence'],'AG')
