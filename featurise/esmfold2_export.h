@@ -7,8 +7,10 @@
 //                      [--a3m=<one a protein chain>] [--fold-bundle=<dir>] [--max-msa=16384]
 #pragma once
 #include <cmath>
+#include <cstdlib>
 #include <dirent.h>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -22,17 +24,39 @@ namespace lf {
 
 struct Esmfold2Export { Entries entries; std::string pdb, components; std::vector<std::string> said; };
 
-// a directory holding af3-any-model's esmfold2/<name>.bin.zst
-inline bool esmfold2BlobDir(const std::string& dir) {
-  bool found = false;
+// Match the native loader's findBlob and ef2.cu checkpoint walk selection.
+// The selected checkpoint identifier, including a symlink's resolved target,
+// determines the width; neither the directory name nor a raw cache is needed.
+inline int esmfold2BlobBins(const std::string& dir) {
+  std::vector<std::string> found;
   if (DIR* d = opendir(dir.c_str())) {
     while (dirent* e = readdir(d)) {
       std::string n = e->d_name;
-      found = found || (!n.rfind("esmfold2", 0) && n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst"));
+      if (n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst")) found.push_back(n);
     }
     closedir(d);
   }
-  return found;
+  if (found.size() > 1) {
+    std::ifstream src(dir + "/.source");
+    std::string url((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
+    const std::string named = url.substr(url.rfind('/') + 1);
+    for (const std::string& n : found) if (n == named) { found = {n}; break; }
+  }
+  if (found.size() != 1)
+    throw std::runtime_error(dir + " holds " + (found.empty() ? "no *.bin.zst" : "more than one *.bin.zst") +
+                             " and no manifest.json; select one checkpoint with .source");
+  char* real = realpath((dir + "/" + found[0]).c_str(), nullptr);
+  const std::string path = real ? real : dir + "/" + found[0];
+  free(real);
+  std::string base = path.substr(path.rfind('/') + 1);
+  if (base.size() <= 8 || base.compare(base.size() - 8, 8, ".bin.zst"))
+    throw std::runtime_error(path + ": selected ESMFold2 blob target must end in .bin.zst");
+  base.resize(base.size() - 8);  // .bin.zst
+  if (base.size() > 5 && !base.compare(base.size() - 5, 5, ".int8")) base.resize(base.size() - 5);
+  if (base == "esmfold2" || base == "esmfold2_1" || base == "esmfold2_fast" || base == "esmfold2_1_fast") return 64;
+  if (base == "esmfold2_lm300m" || base == "esmfold2_lm600m") return 128;
+  throw std::runtime_error(dir + ": no known ESMFold2 distogram width for " + base +
+                           " (esmfold2, esmfold2_fast, esmfold2_1, esmfold2_1_fast, esmfold2_lm600m, esmfold2_lm300m)");
 }
 
 inline Esmfold2Export exportEsmfold2(const Args& args) {
@@ -164,9 +188,8 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   {
     int bins = 128;
     std::string bundle = args.option("fold-bundle");
-    // (af3-any-model's ESMFold2 blobs, a directory with no manifest, are biohub's released checkpoints: AF3's 64 bins -
-    // and the port refuses a fold whose weights say otherwise, meta/contactBinsFor against its distogram's width)
-    if (!bundle.empty() && !std::ifstream(bundle + "/manifest.json") && esmfold2BlobDir(bundle)) bins = 64;
+    // The native port also validates meta/contactBinsFor against the loaded distogram width.
+    if (!bundle.empty() && !std::ifstream(bundle + "/manifest.json")) bins = esmfold2BlobBins(bundle);
     else if (!bundle.empty()) {
       Json m = parseJson(readFile(bundle + "/manifest.json"));
       const Json* trunk = m.get("trunk");
