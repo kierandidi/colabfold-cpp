@@ -118,6 +118,129 @@ class AnnotationTransportTest(unittest.TestCase):
         source['_atom_site.condition_unknown_1_atom'] = ['1'] * 9
         self.prepare(source, error='has no encoder')
 
+    def test_terminal_oxt_remains_unresolved_without_changing_confidence(self):
+        for last in ('102', '7', '902'):
+            with self.subTest(authored_terminal=last):
+                source = self.annotated()
+                source['_atom_site.auth_seq_id'][5:] = [last] * 4
+                if last == '902':
+                    for key in ('_entity_poly.entity_id', '_struct_asym.entity_id', '_entity_poly_seq.entity_id'):
+                        source[key] = ['7'] * len(source[key])
+                    source['_entity_poly_seq.num'] = ['100', '200']
+                    source['_atom_site.label_seq_id'] = ['100'] * 5 + ['200'] * 4
+                    source['_atom_site.label_entity_id'] = ['7'] * 9
+                self.prepare(source)
+                raw = self.prediction()
+                raw['_atom_site.auth_seq_id'][:4] = [last] * 4
+                self.output.write_text(text(raw))
+                args = ('finalize-output', f'--input={self.native / "job.json"}', f'--out={self.output}', '--family=af2_multimer')
+                self.run_native(*args)
+                published = fields(self.output.read_text())
+                confidence = {p.name: p.read_bytes() for p in self.root.glob('*confidences.json')}
+                # Append an authored OXT; the predictor still emits only the nine real atoms.
+                for key, values in source.items():
+                    if key.startswith('_atom_site.'):
+                        values.append(values[-1])
+                source['_atom_site.id'][-1] = '10'
+                source['_atom_site.label_atom_id'][-1] = 'OXT'
+                source['_condition_distance_2_atom.idx1'] = ['9']
+                self.prepare(source)
+                self.prediction()
+                self.output.write_text(text(raw))
+                self.run_native(*args)
+                actual = fields(self.output.read_text())
+                oxt = actual['_atom_site.label_atom_id'].index('OXT')
+                for field, expected in [('label_seq_id', '2'), ('label_entity_id', '1'),
+                                        ('auth_seq_id', last), ('occupancy', '0')]:
+                    self.assertEqual(actual['_atom_site.' + field][oxt], expected)
+                for field in ('Cartn_x', 'Cartn_y', 'Cartn_z', 'B_iso_or_equiv'):
+                    self.assertEqual(actual['_atom_site.' + field][oxt], '?')
+                for key in raw:
+                    self.assertEqual(actual[key][:oxt] + actual[key][oxt+1:], published[key], key)
+                for key, values in source.items():
+                    if key.startswith('_atom_site.condition_'):
+                        expected = list(reversed(values[:9])); expected.insert(oxt, values[9])
+                        self.assertEqual(actual[key], expected, key)
+                self.assertEqual(actual['_condition_distance_2_atom.idx0'], ['9'])
+                self.assertEqual(actual['_condition_distance_2_atom.idx1'], [str(oxt)])
+                self.assertEqual(actual['_condition_distance_2_atom.val0'], ['16.25'])
+                self.assertEqual({p.name: p.read_bytes() for p in self.root.glob('*confidences.json')}, confidence)
+
+    def test_two_chain_oxt_endpoints_stay_with_their_residues(self):
+        source = self.annotated()
+        for key, values in source.items():
+            if key.startswith('_atom_site.'):
+                values.append(values[-1])
+        source['_atom_site.label_atom_id'][-1] = 'OXT'
+        for key, values in source.items():
+            if key.startswith('_atom_site.'):
+                values.extend(values[:])
+        source['_atom_site.id'] = list(map(str, range(1, 21)))
+        source['_atom_site.label_asym_id'][10:] = ['Y'] * 10
+        source['_struct_asym.id'].append('Y')
+        source['_struct_asym.entity_id'].append('1')
+        source['_condition_distance_2_atom.idx0'] = ['9', '19']
+        source['_condition_distance_2_atom.idx1'] = ['19', '9']
+        source['_condition_distance_2_atom.val0'] = ['16.25', '16.25']
+        self.prepare(source)
+        raw = self.prediction()
+        for values in raw.values():
+            values.extend(values[:])
+        raw['_atom_site.id'] = list(map(str, range(1, 19)))
+        raw['_atom_site.label_asym_id'][9:] = ['B'] * 9
+        self.output.write_text(text(raw))
+        (self.root / 'prediction_confidences.json').write_text(json.dumps(dict(
+            token_chain_ids=['A', 'A', 'B', 'B'], token_res_ids=[101, 102, 101, 102],
+            pae=[[1] * 4 for _ in range(4)], atom_plddts=[50] * 18)))
+        self.run_native('finalize-output', f'--input={self.native / "job.json"}',
+                        f'--out={self.output}', '--family=af2_multimer')
+        actual = fields(self.output.read_text())
+        oxts = [i for i, name in enumerate(actual['_atom_site.label_atom_id']) if name == 'OXT']
+        self.assertEqual(len(oxts), 2)
+        for i in oxts:
+            self.assertEqual(actual['_atom_site.label_atom_id'][i-1], 'C')
+            for field in ('label_asym_id', 'label_seq_id', 'auth_seq_id', 'label_entity_id'):
+                self.assertEqual(actual['_atom_site.' + field][i], actual['_atom_site.' + field][i-1])
+        for key in raw:
+            expected = raw[key] if key != '_atom_site.label_asym_id' else ['X'] * 9 + ['Y'] * 9
+            self.assertEqual([v for i, v in enumerate(actual[key]) if i not in oxts], expected)
+        self.assertEqual(actual['_condition_distance_2_atom.idx0'], list(map(str, oxts)))
+        self.assertEqual(actual['_condition_distance_2_atom.idx1'], list(map(str, reversed(oxts))))
+        self.assertEqual(actual['_condition_distance_2_atom.val0'], ['16.25', '16.25'])
+
+    def test_nonterminal_or_linked_oxt_still_refuses_before_writes(self):
+        for kind in ('nonterminal', 'covale', 'metalc', 'other_family', 'shadow_single', 'shadow_double'):
+            with self.subTest(kind=kind):
+                source = self.annotated()
+                row = 3 if kind == 'nonterminal' else 8
+                added = 5 if kind == 'nonterminal' else 9
+                for key, values in source.items():
+                    if key.startswith('_atom_site.'):
+                        values.insert(added, values[row])
+                source['_atom_site.id'][added] = '10'
+                source['_atom_site.label_atom_id'][added] = 'OXT'
+                source['_condition_distance_2_atom.idx1'] = [str(added)]
+                self.prepare(source)
+                if kind in ('covale', 'metalc'):
+                    path = self.native / 'job.json'
+                    job = json.loads(path.read_text())
+                    job['bondedAtomPairs'].append([['X', 2, 'OXT'], ['X', 1, 'N']])
+                    job['bondedAtomTypes'].append(kind)
+                    job['bondedAtomOrders'].append('sing')
+                    path.write_text(json.dumps(job))
+                if kind.startswith('shadow_'):
+                    source.update({'_chem_comp_bond.comp_id': ['GLY'],
+                                   '_chem_comp_bond.atom_id_1': ['OXT'],
+                                   '_chem_comp_bond.atom_id_2': ['CA' if kind == 'shadow_single' else 'C'],
+                                   '_chem_comp_bond.value_order': ['SING' if kind == 'shadow_single' else 'DOUB']})
+                    (self.native / 'annotation_source.cif').write_text(text(source))
+                self.prediction()
+                before = {p.name: p.read_bytes() for p in self.root.glob('prediction*')}
+                self.run_native('finalize-output', f'--input={self.native / "job.json"}',
+                                f'--out={self.output}', '--family=' + ('alphafold3' if kind == 'other_family' else 'af2_ptm'),
+                                error='Annotated source atom is absent')
+                self.assertEqual({p.name: p.read_bytes() for p in self.root.glob('prediction*')}, before)
+
 
 if __name__ == '__main__':
     unittest.main()

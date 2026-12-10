@@ -179,7 +179,49 @@ inline void aggregate(Json& summary, const Json& full, bool hasConfidence) {
   field(summary, "chain_plddt") = chainPlddt; field(summary, "chain_pae") = chainPae; field(summary, "chain_pair_pae") = pair;
 }
 
-inline void restoreAnnotations(Block& predicted, const Block& source) {
+inline bool optionalTerminalOxt(const Block& source, size_t row, const Json& job) {
+  const auto& sites = source.at("atom_site");
+  const auto [chain, residue, atom] = endpoint(sites, "", row);
+  const auto aa = aminoAcids().find(at(sites, "label_comp_id", row));
+  if (atom != "OXT" || at(sites, "type_symbol", row) != "O" || aa == aminoAcids().end() ||
+      !absent(at(sites, "pdbx_PDB_ins_code", row))) return false;
+  for (const auto& entry : job.get("sequences")->a) {
+    const auto* protein = entry.get("protein");
+    if (!protein) continue;
+    const auto* id = protein->get("id");
+    bool matches = id->isString() && id->s == chain;
+    if (id->isArray()) for (const auto& v : id->a) matches |= v.s == chain;
+    if (!matches) continue;
+    const auto sequence = string(protein->get("sequence"), "sequence");
+    const int last = (int)sequence.size();
+    if (!last || sequence.back() != aa->second || numbered(job, "residueNumbering", chain, last) != residue) return false;
+    if (const auto* mods = protein->get("modifications")) for (const auto& mod : mods->a)
+      if (mod.get("ptmPosition")->n == last) return false;
+    if (const auto* pairs = job.get("bondedAtomPairs")) for (const auto& pair : pairs->a)
+      for (int end = 0; end < 2; ++end) {
+        const auto& a = pair.a.at(end).a; const auto& b = pair.a.at(1-end).a;
+        if (a.at(0).s == chain && a.at(1).n == last && a.at(2).s == "OXT" &&
+            (b.at(0).s != chain || b.at(1).n != last)) return false;
+      }
+    auto atoms = rfd4p::cif::readAtomSite(source);
+    rfd4p::cif::deriveChemistry(atoms, source);
+    const auto selected = std::find(atoms.selected.begin(), atoms.selected.end(), row);
+    if (selected == atoms.selected.end()) return false;
+    const int index = (int)(selected - atoms.selected.begin());
+    int neighbors = 0;
+    for (const auto& bond : rfd4p::cif::buildBonds(atoms, source)) {
+      if (bond.u != index && bond.v != index) continue;
+      const int other = bond.u == index ? bond.v : bond.u;
+      if (bond.type != rfd4p::tables::BT_SINGLE || atoms.atomName[other] != "C" ||
+          atoms.chainId[other] != atoms.chainId[index] || atoms.resId[other] != atoms.resId[index]) return false;
+      ++neighbors;
+    }
+    return neighbors == 1;
+  }
+  return false;
+}
+
+inline void restoreAnnotations(Block& predicted, const Block& source, const Json& job, bool allowTerminalOxt) {
   if (!source.count("atom_site")) return;
   const auto& original = source.at("atom_site");
   bool annotated = false;
@@ -187,7 +229,8 @@ inline void restoreAnnotations(Block& predicted, const Block& source) {
   for (const auto& [name, category] : source) annotated |= designAnnotation(name);
   if (!annotated) return;
   auto& sites = predicted.at("atom_site");
-  const size_t oldCount = original.begin()->second.size(), newCount = sites.at("id").size();
+  const size_t oldCount = original.begin()->second.size();
+  size_t newCount = sites.at("id").size();
   std::map<Endpoint, size_t> destination;
   for (size_t i = 0; i < newCount; ++i) destination.emplace(endpoint(sites, "", i), i);
   std::set<Endpoint> seen;
@@ -196,7 +239,30 @@ inline void restoreAnnotations(Block& predicted, const Block& source) {
     const auto key = endpoint(original, "", i);
     if (!seen.insert(key).second) throw std::runtime_error("Ambiguous source atom identity for annotation transport");
     auto found = destination.find(key);
+    const auto carbon = destination.find({std::get<0>(key), std::get<1>(key), "C"});
     if (found != destination.end()) mapping[i] = (int)found->second;
+    else if (allowTerminalOxt && optionalTerminalOxt(source, i, job) && carbon != destination.end() &&
+             at(sites, "label_comp_id", carbon->second) == at(original, "label_comp_id", i)) {
+      // Preserve the annotation endpoint, not a fabricated atom prediction.
+      for (const auto* name : {"B_iso_or_equiv", "occupancy"})
+        if (!sites.count(name)) sites[name].assign(newCount, "?");
+      size_t next = newCount + 1;
+      while (std::find(sites.at("id").begin(), sites.at("id").end(), std::to_string(next)) != sites.at("id").end()) ++next;
+      // Use the published residue labels/entity, which may differ from the source.
+      // Keep the missing atom within that residue's contiguous atom rows.
+      const size_t position = carbon->second + 1;
+      for (auto& [name, values] : sites) values.insert(values.begin() + position, values.at(carbon->second));
+      for (const auto* name : {"label_atom_id", "auth_atom_id", "type_symbol", "pdbx_formal_charge"})
+        if (sites.count(name)) sites.at(name).at(position) = at(original, name, i);
+      sites.at("id").at(position) = std::to_string(next);
+      for (const auto* name : {"Cartn_x", "Cartn_y", "Cartn_z", "B_iso_or_equiv"}) sites.at(name).at(position) = "?";
+      sites.at("occupancy").at(position) = "0";
+      for (auto& [identity, index] : destination) if (index >= position) ++index;
+      for (auto& index : mapping) if (index >= (int)position) ++index;
+      destination.emplace(key, position);
+      mapping[i] = (int)position;
+      ++newCount;
+    }
   }
   for (const auto& [name, vals] : original) if (designAnnotation(name)) {
     if (vals.size() != oldCount) throw std::runtime_error("Annotation column length differs from source atoms");
@@ -244,7 +310,6 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
     if (std::find(requested.begin(), requested.end(), id) == requested.end()) throw std::runtime_error("Unexpected BioEmu chain ID");
   publishCif(predicted, job, chains);
   const auto annotationSource = source.parent_path() / "annotation_source.cif";
-  if (fs::exists(annotationSource)) restoreAnnotations(predicted, cif(read(annotationSource)));
   for (auto& c : tokens.a) c.s = chains.at(c.s);
   auto& resids = field(full, "token_res_ids");
   if (!resids.isArray() || resids.a.size() != tokens.a.size()) throw std::runtime_error("Token residue identities have the wrong length");
@@ -286,6 +351,9 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
     const char* mode=std::getenv("BIOEMU2_PHYSICALITY");
     physicality=bioemu2::physicality::check(*topology,coordinates,mode?mode:"high_quality");
   }
+  // Confidence and physicality describe predicted atoms only. An unresolved
+  // canonical terminal OXT can still retain its authored annotation endpoint.
+  if (fs::exists(annotationSource)) restoreAnnotations(predicted, cif(read(annotationSource)), job, af2(model));
   // Validate everything before replacing any native output.
   const auto cifText = serialize(predicted), fullText = dump(full), summaryText = dump(summary);
   write(output, cifText); write(fullPath, fullText); write(summaryPath, summaryText);
