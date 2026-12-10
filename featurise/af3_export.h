@@ -604,7 +604,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::string sequence = upper(trimWs(args.option("sequence")));
   bool haveJob = !args.option("job").empty();
   Expanded request;
-  std::vector<bool> topologySingleBonds;
+  std::vector<bool> topologyCovalentBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
   components.rdkitBonds = familyBase(familyName) == "boltz2";
@@ -641,10 +641,10 @@ inline Af3Export exportAf3(const Args& args) {
           for (const auto* values : {orders, types})
             if (!Json::absent(values) && (!values->isArray() || values->a.size() != count))
               throw std::runtime_error("Topology bond metadata must match bondedAtomPairs");
-          topologySingleBonds.assign(count, false);
+          topologyCovalentBonds.assign(count, false);
           for (size_t i = 0; i < count; ++i)
-            topologySingleBonds[i] = !Json::absent(orders) && orders->a[i].isString() && orders->a[i].s == "sing" &&
-                (Json::absent(types) || (types->a[i].isString() && types->a[i].s == "covale"));
+            topologyCovalentBonds[i] = Json::absent(types) || (types->a[i].isString() &&
+                (types->a[i].s == "covale" || types->a[i].s == "disulf"));
         }
       }
     }
@@ -659,7 +659,7 @@ inline Af3Export exportAf3(const Args& args) {
       for (size_t i = 0; i < seeds.size(); ++i) E.m("job.seeds." + std::to_string(i), seeds[i]);
     }
     request = expandEntities(job.entities);
-    if (topologySingleBonds.size() > request.bonds.size())
+    if (topologyCovalentBonds.size() > request.bonds.size())
       throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
     if (!job.userCcd.empty()) components.addUserCcd(job.userCcd);
     sequence = request.sequence;
@@ -937,8 +937,8 @@ inline Af3Export exportAf3(const Args& args) {
     o.hasUnpairedFrom = true; o.unpairedFrom = 0;
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
-  o.topologySingleBonds = topologySingleBonds;
-  o.declaredAtomizedBackboneBonds = (D.base.empty() ? D.name : D.base) == "alphafold3";
+  o.topologyCovalentBonds = topologyCovalentBonds;
+  o.annotatedPolymerBonds = (D.base.empty() ? D.name : D.base) == "alphafold3";
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;

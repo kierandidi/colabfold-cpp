@@ -39,8 +39,8 @@ struct FeaturiseOptions {
   struct Mod { int chain; int position; Component component; };
   std::vector<Mod> modifications;
   std::vector<DeclaredBond> bonds;
-  std::vector<bool> topologySingleBonds;           // explicit covalent SINGLE bonds from annotated structure topology
-  bool declaredAtomizedBackboneBonds = false;     // AF3: retain directed backbone links touching atom tokens
+  std::vector<bool> topologyCovalentBonds;         // explicit covalent/disulfide bonds from annotated structure topology
+  bool annotatedPolymerBonds = false;             // AF3: retain directed inter-residue links from annotated topology
   std::vector<std::string> chainKinds;
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
@@ -839,8 +839,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     bool added;
     if (fl && tl) added = false;
     else if (fl || tl) added = o.declaredPolymerBonds != 0 && isModifiedEnd(fl ? t : f);   // (AF3's own; a rule adds it both ways)
-    else if (o.declaredAtomizedBackboneBonds && i < o.topologySingleBonds.size() && o.topologySingleBonds[i] &&
-             linearPolymerBackbone(f, t) && (isAtomizedPolymerEnd(f) || isAtomizedPolymerEnd(t))) added = false;
+    else if (o.annotatedPolymerBonds && i < o.topologyCovalentBonds.size() && o.topologyCovalentBonds[i] &&
+             (f.asym != t.asym || f.residue != t.residue) && from != to &&
+             (!linearPolymerBackbone(f, t) || isAtomizedPolymerEnd(f) || isAtomizedPolymerEnd(t))) added = false;
     else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;
