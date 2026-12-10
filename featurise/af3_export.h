@@ -720,8 +720,8 @@ inline Af3Export exportAf3(const Args& args) {
     }
     if (job.hasSeed) E.m("job.seed", job.seed);
   }
-  if (sequence.empty() && haveJob) throw std::runtime_error("the job has only ligands: it needs a protein, DNA or RNA chain");
-  if (sequence.empty()) throw std::runtime_error("the native featuriser needs --job or --sequence (a batch dump is the JavaScript exporter's)");
+  if (sequence.empty() && !(haveJob && !request.ligands.empty()))
+    throw std::runtime_error("the native featuriser needs --job or --sequence (a batch dump is the JavaScript exporter's)");
 
   const std::vector<std::string> allChains = splitNonEmpty(sequence, ':');
   std::vector<std::string> allKinds = haveJob ? request.chainKinds : splitNonEmpty(args.option("kinds"), ',');
