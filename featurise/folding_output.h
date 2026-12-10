@@ -2,6 +2,7 @@
 // This never adds predicted atoms, changes coordinates, or invents model edges.
 #pragma once
 #include "folding_input.h"
+#include "bioemu2_physicality.h"
 
 namespace lf::input {
 inline std::vector<std::string> orderedChains(const Json& job) {
@@ -222,8 +223,26 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
   }
   field(full, "atom_chain_ids") = atomChains; field(full, "atom_plddts") = plddts;
   aggregate(summary, full, model != "bioemu2");
+  Json physicality;
+  if (model == "bioemu2") {
+    const auto reference = json(read(source.parent_path() / "confidence.template.json"));
+    const auto* topology = reference.get("physicality");
+    if (!topology) throw std::runtime_error("Native BioEmu2 input lacks expected physicality topology; rebuild its featurizer");
+    std::map<Endpoint,bioemu2::physicality::Point> emitted;
+    for (size_t i=0;i<sites.at("id").size();++i)
+      emitted[endpoint(sites,"",i)]={jsNumberOf(at(sites,"Cartn_x",i)),jsNumberOf(at(sites,"Cartn_y",i)),jsNumberOf(at(sites,"Cartn_z",i))};
+    std::vector<bioemu2::physicality::Point> coordinates;
+    for (const auto& row:topology->get("atomKeys")->a) {
+      const Endpoint key{row.a.at(0).s,integer(row.a.at(1),"physicality residue",INT32_MIN),row.a.at(2).s};
+      const auto found=emitted.find(key);
+      coordinates.push_back(found==emitted.end()?bioemu2::physicality::Point{NAN,NAN,NAN}:found->second);
+    }
+    const char* mode=std::getenv("BIOEMU2_PHYSICALITY");
+    physicality=bioemu2::physicality::check(*topology,coordinates,mode?mode:"high_quality");
+  }
   // Validate everything before replacing any native output.
   const auto cifText = serialize(predicted), fullText = dump(full), summaryText = dump(summary);
   write(output, cifText); write(fullPath, fullText); write(summaryPath, summaryText);
+  if(model=="bioemu2") write(stem.string()+"_physicality.json",dump(physicality));
 }
 }  // namespace lf::input

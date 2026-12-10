@@ -14,6 +14,7 @@
 #include "ccd.h"
 #include "crosslinks.h"
 #include "json.h"
+#include "job.h"
 #include <array>
 #include <functional>
 #include <tuple>
@@ -301,6 +302,7 @@ inline void crosslinkChains(const Json* crosslinks, Job& job) {
 
 // bioemu2JobFromAf3Json
 inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3mGiven = false) {
+  validateTypedBonds(json);
   Job job;
   auto text = [](const Json* v) { return Json::absent(v) ? std::string() : v->s; };
   const Json* sequences = json.get("sequences");

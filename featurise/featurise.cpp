@@ -44,7 +44,7 @@ static int inputMain(int argc, char** argv, bool publish) {
       lf::input::fs::create_directories(out);
       lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
       if (!prepared.source.empty())
-        lf::input::write(lf::input::fs::path(out) / "prepared_input.cif", lf::input::serialize(prepared.source));
+        lf::input::write(args.option("prepared",(lf::input::fs::path(out) / "prepared_input.cif").string()), lf::input::serialize(prepared.source));
       // AF2's existing exporter takes alignments as files. Keep this conversion
       // native, alongside the common JSON/CIF validation.
       if (lf::input::af2(args.option("family"))) {

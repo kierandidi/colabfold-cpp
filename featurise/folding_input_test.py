@@ -160,6 +160,29 @@ _condition_coordinate_1_atom.val2
         self.assertEqual(t['mmcif'].count(' CA '),2)
         self.assertNotIn(' CB ',t['mmcif'])
 
+    def test_public_prepared_cif_relocates_controls(self):
+        (self.root / 'msa.a3m').write_text('>query\nAG\n>hit\nA-\n')
+        (self.root / 'hit.cif').write_text(CIF)
+        control = dict(chains={'X': dict(unpairedMsaPath='msa.a3m', templates=[
+            dict(mmcifPath='hit.cif', queryIndices=[0, 1], templateIndices=[0, 1])])})
+        source = CIF + transport(control, 'controls').split('\n', 1)[1]
+        public = self.root / 'public'
+        public.mkdir()
+        published = public / 'prepared_input.cif'
+        expected = self.prepare(source, '.cif', flags=[f'--prepared={published}'])
+        self.assertTrue(published.is_file())
+        (self.root / 'msa.a3m').unlink()
+        (self.root / 'hit.cif').unlink()
+        result = subprocess.run([str(BINARY), 'prepare-input', f'--input={published}',
+                                 f'--out={public / "reloaded"}', '--family=alphafold3'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual = json.loads((public / 'reloaded/job.json').read_text())
+        # The filename supplies the default request name; the controls and
+        # chemistry must remain identical after relocation.
+        actual['name'] = expected['name']
+        self.assertEqual(actual, expected)
+
     def test_authored_stereochemistry(self):
         # Independently assigned by RDKit AssignStereochemistryFrom3D: R.
         # Mirroring x changes it to S; omitting an explicit neighbor is not a
@@ -196,10 +219,12 @@ _condition_coordinate_1_atom.val2
                    bondedAtomTypes=['metalc'], bondedAtomOrders=['sing'])
         source = self.root / 'typed.json'
         source.write_text(json.dumps(job))
-        result = subprocess.run([str(BINARY), 'af3-featurise', str(self.root / 'features'),
-                                 '--no-weights', '--family=af3', f'--job={source}'], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('coordination', result.stderr)
+        for port in ('af3', 'bioemu2'):
+            with self.subTest(port=port):
+                result = subprocess.run([str(BINARY), f'{port}-featurise', str(self.root / 'features'),
+                                         '--no-weights', '--family=af3', f'--job={source}'], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('coordination', result.stderr)
 
     def test_refusals(self):
         cases=[]

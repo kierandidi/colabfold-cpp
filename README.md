@@ -66,11 +66,22 @@ metadata under each model's existing feature policy. Custom CCD stereo must
 agree with complete, representable reference geometry. Publication retains
 emitted atoms/coordinates/edges and validates their identities before writing.
 
+`--prepared=/path/to/prepared_input.cif` selects the published structural
+reference path. File-backed controls are resolved before publication. BioEmu2
+exports its expected topology alongside the existing confidence template;
+finalization writes the vendor physicality report without changing coordinates.
+`BIOEMU2_PHYSICALITY` selects the same four presets as LocalFold's checker.
+
 CPU boundary regressions (no weights or GPU):
 
 ```sh
 LOCALFOLD_TEST_NATIVE=/absolute/path/to/featurise python3 featurise/folding_input_test.py
+c++ -std=c++17 -O2 -ffp-contract=off featurise/bioemu2_physicality_test.cpp -o /tmp/bioemu2_physicality_test
+node featurise/bioemu2_physicality_test.mjs /path/to/localfold /tmp/bioemu2_physicality_test
 ```
+
+The Node command is a differential test against LocalFold's unchanged reference;
+the native production path does not require Node.
 
 
 ## Working on it from a port

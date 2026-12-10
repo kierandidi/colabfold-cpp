@@ -487,6 +487,22 @@ inline Prepared prepare(const fs::path& source, const Args& args) {
   integer(seeds->a[0], "model seed");
   resolveJson(job, source, args.option("family", "alphafold3"));
   expandCrosslinks(job);
+  // A public prepared_input.cif can live elsewhere than its source. Resolve
+  // external controls before publishing it, without duplicating the generated
+  // coordinate template or named-crosslink expansion on a subsequent read.
+  if (!result.source.empty()) {
+    auto [mode, payload] = controls(result.source);
+    if (payload.get("chains")) for (auto& [id, body] : field(payload,"chains").o) {
+      fileField(body,"unpairedMsa","unpairedMsaPath",source);
+      fileField(body,"pairedMsa","pairedMsaPath",source);
+      if (auto* templates=body.get("templates"); templates && templates->isArray())
+        for (auto& t:field(body,"templates").a) fileField(t,"mmcif","mmcifPath",source);
+    }
+    if (!mode.empty()) result.source["folding_input"]["json"]={dump(payload)};
+    if (auto it=result.source.find("msa_paths_by_chain_id"); it!=result.source.end())
+      for (auto& [chain,paths]:it->second) for (auto& path:paths)
+        if (fs::path(path).is_relative()) path=fs::absolute(source.parent_path()/path).string();
+  }
   return result;
 }
 }  // namespace lf::input
