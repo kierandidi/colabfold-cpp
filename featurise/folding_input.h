@@ -462,7 +462,9 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
 inline Prepared prepare(const fs::path& source, const Args& args) {
   const std::string text = read(source);
   Prepared result;
-  if (source.extension() == ".json") result.job = json(text);
+  const auto start = text.find_first_not_of(" \r\n\t");
+  if (source.extension() == ".json" || (start != std::string::npos &&
+      (text[start] == '{' || text[start] == '['))) result.job = json(text);
   else {
     const auto block = cif(text);
     const auto [mode, payload] = controls(block);

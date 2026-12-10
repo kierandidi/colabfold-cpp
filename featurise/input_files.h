@@ -7,6 +7,8 @@
 #include <set>
 #include <sstream>
 #include "json.h"
+#include "search.h"
+#include "zstd.h"
 #include "../rfd4p/featurise/cif.h"
 
 namespace lf::input {
@@ -75,7 +77,16 @@ inline std::string read(const fs::path& path) {
   if (!f) throw std::runtime_error("Cannot read " + path.string());
   std::ostringstream out; out << f.rdbuf();
   if (f.bad()) throw std::runtime_error("Failed reading " + path.string());
-  return out.str();
+  const auto bytes = out.str();
+  if (zstd::isCompressed(bytes)) return zstd::decompress(bytes, path.c_str());
+  const bool gzip = bytes.compare(0, 2, "\x1f\x8b") == 0;
+  const bool xz = bytes.compare(0, 6, std::string("\xfd" "7zXZ\0", 6)) == 0;
+  if (!gzip && !xz) return bytes;
+  int status = 0;
+  const auto text = search::runCapture(std::string(gzip ? "gzip" : "xz") +
+      " -dc < " + search::shellQuote(path.string()), status);
+  if (status) throw std::runtime_error("Cannot decompress " + path.string());
+  return text;
 }
 inline void write(const fs::path& path, const std::string& text) {
   std::ofstream out(path, std::ios::binary);

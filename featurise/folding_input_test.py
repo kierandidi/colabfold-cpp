@@ -1,5 +1,7 @@
 """CPU boundary contract tests: run with the newly built common binary."""
 import json
+import gzip
+import lzma
 from pathlib import Path
 import subprocess
 import tempfile
@@ -108,6 +110,21 @@ class BoundaryTest(unittest.TestCase):
         job['sequences'][0]['protein']['templates'] = [
             dict(mmcif=CIF, queryIndices=[], templateIndices=None)]
         self.assertEqual(self.prepare(job), self.prepare(transport(job), '.cif'))
+
+    def test_compressed_file_backed_controls(self):
+        msa = '>query\nAG\n>hit\nA-\n'
+        job = request()
+        job['sequences'][0]['protein']['unpairedMsa'] = msa
+        expected = self.prepare(job)
+        for compress in (gzip.compress, lzma.compress):
+            with self.subTest(compression=compress.__module__):
+                # Magic bytes determine compression, even with a misleading name.
+                path = self.root / "quoted ' alignment.data"
+                path.write_bytes(compress(msa.encode()))
+                body = job['sequences'][0]['protein']
+                body.pop('unpairedMsa', None)
+                body['unpairedMsaPath'] = path.name
+                self.assertEqual(self.prepare(job), expected)
 
     def test_structural_sequence_numbering(self):
         out=self.prepare(CIF,'.cif')
