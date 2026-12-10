@@ -87,6 +87,11 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
     return at < 0 || at >= (int)row.size() ? std::string() : row[at];
   };
   if (loop.rows.empty()) throw std::runtime_error(code + " has no atoms in the CCD");
+  auto keep = [&](const std::vector<std::string>& row) {
+    const auto symbol = upper(get(row, "type_symbol"));
+    return symbol != "H" && symbol != "D" && !(removeLeaving && get(row, "pdbx_leaving_atom_flag") == "Y");
+  };
+  const bool singleAtom = std::count_if(loop.rows.begin(), loop.rows.end(), keep) == 1;
   bool ideal = true;
   for (auto& row : loop.rows)
     for (const char* axis : {"x", "y", "z"}) ideal = ideal && finiteNumber(get(row, std::string("pdbx_model_Cartn_") + axis + "_ideal"));
@@ -94,10 +99,7 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
   std::map<std::string, int> index;
   std::vector<std::array<double, 3>> xyz;
   for (auto& row : loop.rows) {
-    std::string symbol = upper(get(row, "type_symbol"));
-    if (symbol == "H" || symbol == "D") continue;
-    std::string flag = get(row, "pdbx_leaving_atom_flag");
-    if (removeLeaving && flag == "Y") continue;
+    if (!keep(row)) continue;
     std::string name = get(row, "atom_id");
     index[name] = (int)t.names.size();
     t.names.push_back(name);
@@ -107,7 +109,9 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
     t.charge.push_back(q.empty() || q == "?" || q == "." ? 0.0 : std::strtod(q.c_str(), nullptr));
     std::array<double, 3> p{};
     int k = 0;
-    for (const char* axis : {"x", "y", "z"}) {
+    // One retained heavy atom has no internal geometry: centering gives zero
+    // even when its authored CCD omits both ideal and model coordinates.
+    if (!singleAtom) for (const char* axis : {"x", "y", "z"}) {
       std::string v = get(row, std::string(ideal ? "pdbx_model_Cartn_" : "model_Cartn_") + axis + (ideal ? "_ideal" : ""));
       if (!finiteNumber(v)) throw std::runtime_error(code + ": atom " + name + " has no usable coordinates");
       p[k++] = std::strtod(v.c_str(), nullptr);
