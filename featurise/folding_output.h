@@ -221,7 +221,7 @@ inline bool optionalTerminalOxt(const Block& source, size_t row, const Json& job
   return false;
 }
 
-inline void restoreAnnotations(Block& predicted, const Block& source, const Json& job, bool allowTerminalOxt) {
+inline void restoreAnnotations(Block& predicted, const Block& source, const Json& job) {
   if (!source.count("atom_site")) return;
   const auto& original = source.at("atom_site");
   bool annotated = false;
@@ -241,7 +241,7 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
     auto found = destination.find(key);
     const auto carbon = destination.find({std::get<0>(key), std::get<1>(key), "C"});
     if (found != destination.end()) mapping[i] = (int)found->second;
-    else if (allowTerminalOxt && optionalTerminalOxt(source, i, job) && carbon != destination.end() &&
+    else if (optionalTerminalOxt(source, i, job) && carbon != destination.end() &&
              at(sites, "label_comp_id", carbon->second) == at(original, "label_comp_id", i)) {
       // Preserve the annotation endpoint, not a fabricated atom prediction.
       for (const auto* name : {"B_iso_or_equiv", "occupancy"})
@@ -353,7 +353,7 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
   }
   // Confidence and physicality describe predicted atoms only. An unresolved
   // canonical terminal OXT can still retain its authored annotation endpoint.
-  if (fs::exists(annotationSource)) restoreAnnotations(predicted, cif(read(annotationSource)), job, af2(model));
+  if (fs::exists(annotationSource)) restoreAnnotations(predicted, cif(read(annotationSource)), job);
   // Validate everything before replacing any native output.
   const auto cifText = serialize(predicted), fullText = dump(full), summaryText = dump(summary);
   write(output, cifText); write(fullPath, fullText); write(summaryPath, summaryText);

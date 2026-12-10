@@ -119,8 +119,9 @@ class AnnotationTransportTest(unittest.TestCase):
         self.prepare(source, error='has no encoder')
 
     def test_terminal_oxt_remains_unresolved_without_changing_confidence(self):
-        for last in ('102', '7', '902'):
-            with self.subTest(authored_terminal=last):
+        for last, family in [('102', 'af2_multimer'), ('7', 'af2_ptm'), ('902', 'af2_multimer'),
+                             ('102', 'alphafold3'), ('102', 'boltz2'), ('102', 'chai1')]:
+            with self.subTest(authored_terminal=last, family=family):
                 source = self.annotated()
                 source['_atom_site.auth_seq_id'][5:] = [last] * 4
                 if last == '902':
@@ -133,7 +134,7 @@ class AnnotationTransportTest(unittest.TestCase):
                 raw = self.prediction()
                 raw['_atom_site.auth_seq_id'][:4] = [last] * 4
                 self.output.write_text(text(raw))
-                args = ('finalize-output', f'--input={self.native / "job.json"}', f'--out={self.output}', '--family=af2_multimer')
+                args = ('finalize-output', f'--input={self.native / "job.json"}', f'--out={self.output}', f'--family={family}')
                 self.run_native(*args)
                 published = fields(self.output.read_text())
                 confidence = {p.name: p.read_bytes() for p in self.root.glob('*confidences.json')}
@@ -208,8 +209,46 @@ class AnnotationTransportTest(unittest.TestCase):
         self.assertEqual(actual['_condition_distance_2_atom.idx1'], list(map(str, reversed(oxts))))
         self.assertEqual(actual['_condition_distance_2_atom.val0'], ['16.25', '16.25'])
 
+    def test_bioemu_oxt_does_not_change_physicality_or_confidence(self):
+        source = self.annotated()
+        self.prepare(source)
+        self.run_native('bioemu2-featurise', self.native, f'--job={self.native / "job.json"}')
+        raw = self.prediction()
+        raw['_atom_site.label_asym_id'] = ['X'] * 9
+        args = ('finalize-output', f'--input={self.native / "job.json"}',
+                f'--out={self.output}', '--family=bioemu2')
+
+        def publish():
+            self.prediction()
+            self.output.write_text(text(raw))
+            path = self.root / 'prediction_confidences.json'
+            full = json.loads(path.read_text())
+            full.update(token_chain_ids=['X', 'X'], token_res_ids=[101, 102])
+            path.write_text(json.dumps(full))
+            self.run_native(*args)
+
+        publish()
+        sidecars = {p.name: p.read_bytes() for p in self.root.glob('prediction_*.json')}
+        predicted = fields(self.output.read_text())
+        for key, values in source.items():
+            if key.startswith('_atom_site.'):
+                values.append(values[-1])
+        source['_atom_site.id'][-1] = '10'
+        source['_atom_site.label_atom_id'][-1] = 'OXT'
+        source['_condition_distance_2_atom.idx1'] = ['9']
+        self.prepare(source)
+        self.run_native('bioemu2-featurise', self.native, f'--job={self.native / "job.json"}')
+        publish()
+        actual = fields(self.output.read_text())
+        oxt = actual['_atom_site.label_atom_id'].index('OXT')
+        self.assertEqual(actual['_atom_site.Cartn_x'][oxt], '?')
+        self.assertEqual(actual['_condition_distance_2_atom.idx1'], [str(oxt)])
+        for key in raw:
+            self.assertEqual(actual[key][:oxt] + actual[key][oxt+1:], predicted[key], key)
+        self.assertEqual({p.name: p.read_bytes() for p in self.root.glob('prediction_*.json')}, sidecars)
+
     def test_nonterminal_or_linked_oxt_still_refuses_before_writes(self):
-        for kind in ('nonterminal', 'covale', 'metalc', 'other_family', 'shadow_single', 'shadow_double'):
+        for kind in ('nonterminal', 'covale', 'metalc', 'shadow_single', 'shadow_double'):
             with self.subTest(kind=kind):
                 source = self.annotated()
                 row = 3 if kind == 'nonterminal' else 8
@@ -237,7 +276,7 @@ class AnnotationTransportTest(unittest.TestCase):
                 self.prediction()
                 before = {p.name: p.read_bytes() for p in self.root.glob('prediction*')}
                 self.run_native('finalize-output', f'--input={self.native / "job.json"}',
-                                f'--out={self.output}', '--family=' + ('alphafold3' if kind == 'other_family' else 'af2_ptm'),
+                                f'--out={self.output}', '--family=af2_ptm',
                                 error='Annotated source atom is absent')
                 self.assertEqual({p.name: p.read_bytes() for p in self.root.glob('prediction*')}, before)
 
