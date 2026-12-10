@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import os
+import struct
 import unittest
 
 ROOT = Path(__file__).resolve().parent
@@ -280,6 +281,42 @@ _condition_coordinate_1_atom.val2
                 job['sequences'] = [{'ligand': dict(id='L', ccdCodes=['STER'])}]
                 job['userCCD'] = ccd
                 self.prepare(job, error=error)
+
+    def test_direct_native_ccd_element_symbols(self):
+        for symbol, atomic_number in [('QQ', None), ('X', 0), ('Se', 34), ('C', 6)]:
+            ccd = ('data_CUS\n_chem_comp.id CUS\n_chem_comp.type NON-POLYMER\nloop_\n'
+                   '_chem_comp_atom.comp_id\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n'
+                   '_chem_comp_atom.charge\n_chem_comp_atom.model_Cartn_x\n'
+                   '_chem_comp_atom.model_Cartn_y\n_chem_comp_atom.model_Cartn_z\n'
+                   f'CUS Q1 {symbol} 0 0 0 0\n')
+            job = request()
+            job.update(sequences=[{'ligand': dict(id='L', ccdCodes=['CUS'])}], userCCD=ccd)
+            # JSON preparation can preserve a reference without consuming it.
+            # Direct feature export must validate the actual parsed component.
+            self.prepare(job)
+            source = self.root / f'{symbol}.json'
+            source.write_text(json.dumps(job))
+            for port in ('af3', 'bioemu2'):
+                with self.subTest(symbol=symbol, port=port):
+                    out = self.root / f'{symbol}-{port}'
+                    result = subprocess.run([str(BINARY), f'{port}-featurise', str(out),
+                                             '--no-weights', '--family=alphafold3', f'--job={source}'],
+                                            capture_output=True, text=True)
+                    if atomic_number is None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('no atomic number for element QQ', result.stderr)
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    blob = (out / 'model.bin').read_bytes()
+                    fields = {}
+                    for line in (out / 'model.idx').read_text().splitlines():
+                        kind, key, *parts = line.split()
+                        if kind not in ('i', 't'):
+                            continue
+                        offset, count = map(int, parts)
+                        fields[key] = struct.unpack_from('<' + ('i' if kind == 'i' else 'f') * count, blob, 4 * offset)
+                    element, mask = ('batch.refElement', 'batch.refMask') if port == 'af3' else ('element', 'atom_pad_mask')
+                    self.assertEqual([z for z, present in zip(fields[element], fields[mask]) if present], [atomic_number])
 
     def test_direct_native_reader_refuses_typed_coordination(self):
         job = request()
