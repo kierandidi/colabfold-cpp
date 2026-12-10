@@ -10,6 +10,23 @@ namespace lf::input {
 inline bool af2(const std::string& model) { return model == "af2_ptm" || model == "af2_multimer"; }
 inline bool ef2(const std::string& model) { return model.rfind("esmfold2", 0) == 0; }
 
+// RFD4 design annotations travel with predictions for downstream scoring. Only
+// coordinate targets below become folding features; model controls remain explicit.
+inline bool designAnnotation(const std::string& name) {
+  return name.rfind("condition_", 0) == 0 || name.rfind("mask_", 0) == 0 || name.rfind("annotation_", 0) == 0;
+}
+inline bool knownCondition(std::string name) {
+  if (name.rfind("mask_", 0) == 0) name.replace(0, 5, "condition_");
+  if (rfd4p::tables::CONDITION_REGISTRY.count(name) || name == "condition_distance_2_atom") return true;
+  const std::string prefix = "condition_sequence-probability-", suffix = "_1_residue";
+  if (name.rfind(prefix, 0) != 0 || name.size() <= prefix.size() + suffix.size() ||
+      name.substr(name.size() - suffix.size()) != suffix) return false;
+  const auto token = name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+  static const std::set<std::string> residues{"ALA","ARG","ASN","ASP","CYS","GLN","GLU","GLY","HIS","ILE",
+      "LEU","LYS","MET","PHE","PRO","SER","THR","TRP","TYR","VAL","A","C","G","U","DA","DC","DG","DT"};
+  return residues.count(token);
+}
+
 struct Prepared {
   Json job = object();
   // Original atoms/categories for publication. Predictor coordinates always
@@ -203,15 +220,11 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   for (const auto& [name, cols] : block) if (cols.count("idx0")) indexed = true;
   if (indexed && atoms.n != block.at("atom_site").begin()->second.size())
     throw std::runtime_error("Ambiguous atom indices after CIF model/alternate-location selection");
-  const std::set<std::string> allowedConditions = {"condition_coordinate_1_atom", "condition_CoordinateGroup_1_atom",
-      "condition_InternalCoordinate_1_atom", "condition_sequence_1_residue", "condition_index_1_residue"};
-  for (const auto& [name, cols] : block) {
-    if (name.rfind("condition_", 0) == 0 && !allowedConditions.count(name))
+  for (const auto& [name, cols] : block)
+    if (name.rfind("condition_", 0) == 0 && !knownCondition(name))
       throw std::runtime_error("Native folding has no encoder for " + name);
-  }
   for (const auto& [name, vals] : block.at("atom_site"))
-    if ((name.rfind("condition_", 0) == 0 || name.rfind("mask_", 0) == 0) &&
-        !allowedConditions.count(name) && name != "mask_coordinate_1_atom" && name != "mask_sequence_1_residue" && name != "mask_index_1_residue")
+    if ((name.rfind("condition_", 0) == 0 || name.rfind("mask_", 0) == 0) && !knownCondition(name))
       throw std::runtime_error("Native folding has no encoder for " + name);
 
   ComponentSource components(args);

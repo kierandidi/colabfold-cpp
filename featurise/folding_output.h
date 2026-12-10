@@ -179,6 +179,50 @@ inline void aggregate(Json& summary, const Json& full, bool hasConfidence) {
   field(summary, "chain_plddt") = chainPlddt; field(summary, "chain_pae") = chainPae; field(summary, "chain_pair_pae") = pair;
 }
 
+inline void restoreAnnotations(Block& predicted, const Block& source) {
+  if (!source.count("atom_site")) return;
+  const auto& original = source.at("atom_site");
+  bool annotated = false;
+  for (const auto& [name, vals] : original) annotated |= designAnnotation(name);
+  for (const auto& [name, category] : source) annotated |= designAnnotation(name);
+  if (!annotated) return;
+  auto& sites = predicted.at("atom_site");
+  const size_t oldCount = original.begin()->second.size(), newCount = sites.at("id").size();
+  std::map<Endpoint, size_t> destination;
+  for (size_t i = 0; i < newCount; ++i) destination.emplace(endpoint(sites, "", i), i);
+  std::set<Endpoint> seen;
+  std::vector<int> mapping(oldCount, -1);
+  for (size_t i = 0; i < oldCount; ++i) {
+    const auto key = endpoint(original, "", i);
+    if (!seen.insert(key).second) throw std::runtime_error("Ambiguous source atom identity for annotation transport");
+    auto found = destination.find(key);
+    if (found != destination.end()) mapping[i] = (int)found->second;
+  }
+  for (const auto& [name, vals] : original) if (designAnnotation(name)) {
+    if (vals.size() != oldCount) throw std::runtime_error("Annotation column length differs from source atoms");
+    auto& column = sites[name]; column.assign(newCount, "?");
+    for (size_t i = 0; i < oldCount; ++i) {
+      if (mapping[i] >= 0) column[mapping[i]] = vals[i];
+      else if (!absent(vals[i])) throw std::runtime_error("Annotated source atom is absent from prediction: " + name);
+    }
+  }
+  for (const auto& [name, category] : source) if (designAnnotation(name)) {
+    Category restored = category;
+    bool indexed = false;
+    for (auto& [key, vals] : restored) if (key.rfind("idx", 0) == 0) {
+      indexed = true;
+      for (auto& val : vals) {
+        const int index = integer(number(jsNumberOf(val)), "annotation atom index");
+        if (index >= (int)oldCount || mapping[index] < 0)
+          throw std::runtime_error("Sparse annotation endpoint is absent from prediction: " + name);
+        val = std::to_string(mapping[index]);
+      }
+    }
+    if (!indexed) throw std::runtime_error("Annotation category has no atom indices: " + name);
+    predicted[name] = std::move(restored);
+  }
+}
+
 inline void finalize(const fs::path& source, const fs::path& output, const std::string& model) {
   const auto job = json(read(source));
   auto predicted = cif(read(output));
@@ -199,6 +243,8 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
   if (model == "bioemu2") for (const auto& id : native)
     if (std::find(requested.begin(), requested.end(), id) == requested.end()) throw std::runtime_error("Unexpected BioEmu chain ID");
   publishCif(predicted, job, chains);
+  const auto annotationSource = source.parent_path() / "annotation_source.cif";
+  if (fs::exists(annotationSource)) restoreAnnotations(predicted, cif(read(annotationSource)));
   for (auto& c : tokens.a) c.s = chains.at(c.s);
   auto& resids = field(full, "token_res_ids");
   if (!resids.isArray() || resids.a.size() != tokens.a.size()) throw std::runtime_error("Token residue identities have the wrong length");

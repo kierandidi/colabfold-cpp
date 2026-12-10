@@ -43,6 +43,8 @@ static int inputMain(int argc, char** argv, bool publish) {
       auto prepared = lf::input::prepare(source, args);
       lf::input::fs::create_directories(out);
       lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
+      // Always overwrite the private reference, including for a later JSON job.
+      lf::input::write(lf::input::fs::path(out) / "annotation_source.cif", lf::input::serialize(prepared.source));
       if (!prepared.source.empty())
         lf::input::write(args.option("prepared",(lf::input::fs::path(out) / "prepared_input.cif").string()), lf::input::serialize(prepared.source));
       // AF2's existing exporter takes alignments as files. Keep this conversion
@@ -75,6 +77,8 @@ static int inputMain(int argc, char** argv, bool publish) {
         if (hasPaired) flags.a.push_back(lf::input::value("--paired-a3m=" + join(paired)));
         lf::input::write(lf::input::fs::path(out) / "featurise-flags.json", lf::input::dump(flags));
         lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
+      // Always overwrite the private reference, including for a later JSON job.
+      lf::input::write(lf::input::fs::path(out) / "annotation_source.cif", lf::input::serialize(prepared.source));
       }
     }
     return 0;
