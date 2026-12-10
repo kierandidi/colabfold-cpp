@@ -40,10 +40,13 @@ int main() {
     symmetricEdge(featuriseProtein("XY", cap), 0, 1, capRule ? 1 : 0);
 
     // Protenix keeps only DISCONTINUOUS polymer-polymer bonds (protenix/data/core/featurizer.py:500-507):
-    // an adjacent disulfide is not a token bond, a cap rule or not
+    // an adjacent disulfide cannot be represented: refuse rather than silently drop it
     auto adjacent = options(capRule);
     adjacent.bonds.push_back({{0, 1, true, "SG"}, {0, 2, true, "SG"}});
-    symmetricEdge(featuriseProtein("CC", adjacent), 0, 1, 0);
+    try { featuriseProtein("CC", adjacent); assert(false); }
+    catch (const std::runtime_error& e) { assert(std::string(e.what()).find("non-backbone bond") != std::string::npos); }
+    adjacent.modelResidueNumbers = {{1, {1, 5}}};
+    symmetricEdge(featuriseProtein("CC", adjacent), 0, 1, 1);
     auto distant = options(capRule);
     distant.bonds.push_back({{0, 1, true, "SG"}, {0, 3, true, "SG"}});
     symmetricEdge(featuriseProtein("CAC", distant), 0, 2, 1);
@@ -53,11 +56,18 @@ int main() {
     ligand.bonds.push_back({{0, 1, true, "OH"}, {1, 1, true, "P"}});
     symmetricEdge(featuriseProtein("Y", ligand), 0, 1, 1);
   }
+  auto peptideLike = options(true);
+  peptideLike.modifications.push_back({0, 1, component("MOD", "PEPTIDE-LIKE", "C")});
+  peptideLike.bonds.push_back({{0, 1, true, "C"}, {0, 2, true, "N"}});
+  symmetricEdge(featuriseProtein("XY", peptideLike), 0, 1, 1);
   for (const auto& type : {"L-PEPTIDE LINKING", "DNA LINKING", "RNA LINKING", "?", ".", ""}) {
     auto modified = options(true);
     modified.modifications.push_back({0, 1, component("MOD", type, "C")});
     modified.bonds.push_back({{0, 1, true, "C"}, {0, 2, true, "N"}});
-    symmetricEdge(featuriseProtein("XY", modified), 0, 1, 0);
+    if (std::string(type) == "DNA LINKING" || std::string(type) == "RNA LINKING") {
+      try { featuriseProtein("XY", modified); assert(false); }
+      catch (const std::runtime_error& e) { assert(std::string(e.what()).find("non-backbone bond") != std::string::npos); }
+    } else symmetricEdge(featuriseProtein("XY", modified), 0, 1, 0);
   }
   std::cout << "Mol1 cap, ordinary backbone, adjacent/distant sidechain and ligand-link contracts passed\n";
 }

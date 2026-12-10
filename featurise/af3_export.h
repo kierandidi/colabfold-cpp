@@ -871,6 +871,19 @@ inline Af3Export exportAf3(const Args& args) {
         if (e->asym == m.chain && e->residue == m.position && (e->atom == "CB" || e->atom == "CG")) return false;
     return m.component.code == "UNK" && typed.at(m.chain).at(m.position - 1) == 'X' && !D.unknownMasked;   // (opendde_v2 masks an X)
   }), o.modifications.end());
+  // OpenFold's tokenizer atomizes both residues linked by a non-peptide/non-
+  // phosphodiester bond before retaining only fully atomized token bonds.
+  o.atomizedTopologyBonds = familyBase(familyName) == "openbind0" && !topologyCovalentBonds.empty();
+  if (o.atomizedTopologyBonds) for (size_t i = 0; i < topologyCovalentBonds.size(); ++i) {
+    if (!topologyCovalentBonds[i]) continue;
+    const auto& bond = o.bonds[i];
+    if (bond.from.asym == bond.to.asym && bond.from.residue == bond.to.residue) continue;
+    const std::set<std::string> peptide{"N", "C"}, nucleic{"P", "O3'", "O5'"};
+    if ((peptide.count(bond.from.atom) && peptide.count(bond.to.atom)) ||
+        (nucleic.count(bond.from.atom) && nucleic.count(bond.to.atom))) continue;
+    for (const auto* end : {&bond.from, &bond.to})
+      if (end->asym < (int)allChains.size()) o.atomize.push_back({end->asym, end->residue});
+  }
   // --atomize=<position>@<chain>,...: rf3's training atomises standard residues at random (train-rf3)
   for (auto& spec : splitNonEmpty(args.option("atomize"), ',')) {
     if (!D.atomizeLigandBonded) throw std::runtime_error("--atomize: " + familyName + " does not atomise a standard residue");
@@ -938,8 +951,13 @@ inline Af3Export exportAf3(const Args& args) {
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
   o.topologyCovalentBonds = topologyCovalentBonds;
-  o.annotatedPolymerBonds = (D.base.empty() ? D.name : D.base) == "alphafold3";
+  o.annotatedPolymerBonds = familyBase(familyName) == "alphafold3" || familyBase(familyName) == "intellifold2";
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
+  // IntelliFold v2.0.4 maps every supplied connection to token_bonds. Annotated
+  // input also carries implicit backbone edges, handled separately above.
+  if (familyBase(familyName) == "intellifold2" && topologyCovalentBonds.empty()) o.declaredPolymerBonds = 1;
+  const auto numbering = readResidueNumbering(args);
+  o.modelResidueNumbers = numbering.model;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;
@@ -1144,7 +1162,6 @@ inline Af3Export exportAf3(const Args& args) {
   const std::string stated = dialectRow(familyName).value("msaDepth");
   const std::string depth = stated.empty() ? "1024" : stated;
   batch.numMsa = jsParseFloat(args.option("max-msa", depth));
-  const auto numbering = readResidueNumbering(args);
   const auto sequencePositions = batch.residueIndex;
   batch.residueIndex = numberedResidues(batch, numbering.model);
   addBatch(E, batch, !D.chaiTokenEmbedding);

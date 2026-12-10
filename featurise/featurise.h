@@ -40,7 +40,9 @@ struct FeaturiseOptions {
   std::vector<Mod> modifications;
   std::vector<DeclaredBond> bonds;
   std::vector<bool> topologyCovalentBonds;         // explicit covalent/disulfide bonds from annotated structure topology
-  bool annotatedPolymerBonds = false;             // AF3: retain directed inter-residue links from annotated topology
+  bool annotatedPolymerBonds = false;             // AF3/IntelliFold: retain non-implicit annotated polymer links
+  bool atomizedTopologyBonds = false;             // OpenBind annotated graph: both endpoints must be atomized
+  std::map<int, std::vector<int>> modelResidueNumbers;  // one-based asym ID -> model positions, including crop gaps
   std::vector<std::string> chainKinds;
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
@@ -801,19 +803,23 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (auto& s : b.modifiedSpans) if (s.residue == global && !s.standard) return true;   // (rf3's atomised standard one is not)
     return false;
   };
+  auto modelPosition = [&](const BondEnd& e) {
+    auto it = o.modelResidueNumbers.find(e.asym + 1);
+    return it == o.modelResidueNumbers.end() ? e.residue : it->second.at(e.residue - 1);
+  };
   auto linearPolymerBackbone = [&](const BondEnd& a, const BondEnd& c) {
-    if (a.asym != c.asym || std::abs(a.residue - c.residue) != 1 || !a.hasAtom || !c.hasAtom) return false;
+    if (a.asym != c.asym || std::abs(modelPosition(a) - modelPosition(c)) != 1 || !a.hasAtom || !c.hasAtom) return false;
     const BondEnd& earlier = a.residue < c.residue ? a : c;
     const BondEnd& later = a.residue < c.residue ? c : a;
     const auto& kind = kinds[a.asym];
     return kind == "protein" ? earlier.atom == "C" && later.atom == "N" :
            (kind == "dna" || kind == "rna") && earlier.atom == "O3'" && later.atom == "P";
   };
-  auto isAtomizedPolymerEnd = [&](const BondEnd& e) {
+  auto isAtomizedPolymerEnd = [&](const BondEnd& e, bool includeStandard = false) {
     if (isLigandEnd(e)) return false;
     int global = e.residue - 1;
     for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
-    for (auto& s : b.modifiedSpans) if (s.residue == global && !s.oneToken && !s.standard) return true;
+    for (auto& s : b.modifiedSpans) if (s.residue == global && !s.oneToken && (includeStandard || !s.standard)) return true;
     return false;
   };
   // Protenix types each residue's atoms by its CCD _chem_comp.type, so a NON-POLYMER cap such as ACE inside a protein
@@ -824,8 +830,19 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     int global = e.residue - 1;
     for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
     const auto& kind = residues[global].modification.type;
-    return !kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
-           kind.find("DNA") == std::string::npos && kind.find("RNA") == std::string::npos;
+    return kind == "PEPTIDE-LIKE" || (!kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
+           kind.find("DNA") == std::string::npos && kind.find("RNA") == std::string::npos);
+  };
+  // Protenix/Mol/OpenDDE remove continuous polymer bonds from the network. Only the
+  // canonical backbone is implicit in relative positions; refuse other authored links.
+  auto polymerKind = [&](const BondEnd& e) {
+    if (isLigandEnd(e)) return 0;
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    if (!residues[global].modified) return kinds[e.asym] == "protein" ? 1 : 2;
+    const auto& type = residues[global].modification.type;
+    if (type.find("PEPTIDE") != std::string::npos && type != "PEPTIDE-LIKE") return 1;
+    return type.find("DNA") != std::string::npos || type.find("RNA") != std::string::npos ? 2 : 0;
   };
   for (size_t i = 0; i < o.bonds.size(); ++i) {
     std::string where = "bond " + std::to_string(i + 1);
@@ -836,15 +853,26 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       b.declaredBondMatrix[(size_t)from * tokens + to] = 1;
     }
     const bool fl = isLigandEnd(f), tl = isLigandEnd(t);
+    if (o.declaredPolymerBonds == 2 && !fl && !tl && f.asym == t.asym &&
+        std::abs(modelPosition(f) - modelPosition(t)) == 1 && polymerKind(f) && polymerKind(t) &&
+        (polymerKind(f) != polymerKind(t) || !linearPolymerBackbone(f, t)))
+      throw std::runtime_error("Protenix/Mol1/OpenDDE cannot represent an explicit non-backbone bond between adjacent polymer residues (" + where + ")");
     bool added;
     if (fl && tl) added = false;
     else if (fl || tl) added = o.declaredPolymerBonds != 0 && isModifiedEnd(fl ? t : f);   // (AF3's own; a rule adds it both ways)
     else if (o.annotatedPolymerBonds && i < o.topologyCovalentBonds.size() && o.topologyCovalentBonds[i] &&
              (f.asym != t.asym || f.residue != t.residue) && from != to &&
              (!linearPolymerBackbone(f, t) || isAtomizedPolymerEnd(f) || isAtomizedPolymerEnd(t))) added = false;
+    else if (o.atomizedTopologyBonds && i < o.topologyCovalentBonds.size() && o.topologyCovalentBonds[i] &&
+             (f.asym != t.asym || f.residue != t.residue) && from != to) {
+      if (isAtomizedPolymerEnd(f, true) && isAtomizedPolymerEnd(t, true)) added = true;
+      else if (!linearPolymerBackbone(f, t))
+        throw std::runtime_error("OpenBind cannot encode annotated noncanonical polymer link: both endpoints must be atomized (" + where + ")");
+      else continue;
+    }
     else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
-    else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;
+    else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(modelPosition(f) - modelPosition(t)) <= 1)) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)
     else continue;
     if (added && from == to) continue;
