@@ -3,6 +3,7 @@
 #pragma once
 #include "input_files.h"
 #include "canon_rank.h"
+#include "ccd_metal.h"
 
 namespace lf::input {
 using Vec3 = std::array<double,3>;
@@ -12,6 +13,12 @@ inline double determinant(const Vec3& a, const Vec3& b, const Vec3& c) {
   return a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0]);
 }
 inline void validateStereo(const Block& block) {
+  if (const auto found = block.find("chem_comp_bond"); found != block.end()) {
+    const auto& bonds = found->second;
+    for (size_t i = 0; i < bonds.at("atom_id_1").size(); ++i)
+      rejectDeclaredCcdMetalBond(upper(at(bonds, "pdbx_metal_coordination_flag", i)),
+                                upper(at(bonds, "pdbx_metal_pi_flag", i)));
+  }
   if (!block.count("chem_comp_atom")) return;
   const auto& atoms = block.at("chem_comp_atom");
   const auto n = atoms.at("atom_id").size();

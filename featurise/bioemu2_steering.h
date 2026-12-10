@@ -344,6 +344,7 @@ struct Comp {
   std::vector<std::vector<int>> neighbours;
 };
 inline Comp component(const std::string& text) {
+  rejectDeclaredCcdMetalBonds(text);
   Comp c;
   CifLoop atoms = loopOf(text, "_chem_comp_atom");
   auto col = [&](const std::string& name) { auto it = std::find(atoms.columns.begin(), atoms.columns.end(), name);

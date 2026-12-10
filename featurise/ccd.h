@@ -22,6 +22,7 @@
 
 #include "jsnum.h"
 #include "tables.h"
+#include "ccd_metal.h"
 
 namespace lf {
 
@@ -192,7 +193,20 @@ inline int elementNumber(const std::string& symbol) {      // ELEMENT_SYMBOLS.in
   return 0;
 }
 
+inline void rejectDeclaredCcdMetalBonds(const std::string& text) {
+  const auto metalBonds = loopOf(text, "_chem_comp_bond");
+  for (const auto& row : metalBonds.rows) {
+    auto flag = [&](const std::string& name) {
+      for (size_t i = 0; i < metalBonds.columns.size(); ++i)
+        if (metalBonds.columns[i] == name) return upper(row.at(i));
+      return std::string();
+    };
+    rejectDeclaredCcdMetalBond(flag("pdbx_metal_coordination_flag"), flag("pdbx_metal_pi_flag"));
+  }
+}
+
 inline Component parseCcdComponent(const std::string& text) {
+  rejectDeclaredCcdMetalBonds(text);
   Component c;
   c.code = cifValue(text, "_chem_comp.id");
   if (c.code.empty()) throw std::runtime_error("this mmCIF has no _chem_comp.id");
