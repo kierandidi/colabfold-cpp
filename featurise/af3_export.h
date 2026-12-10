@@ -1117,6 +1117,10 @@ inline Af3Export exportAf3(const Args& args) {
       const std::string text = predictedContacts(batch, args.option("mfold"), args.option("mfold-weights"),
                                                  args.option("mfold-ensemble"), (uint64_t)jsParseFloat(args.option("seed", "20260831")), from);
       out.said.push_back(from);
+      if (!args.option("mfold-out").empty()) {      // (--mfold-out=<file>: the predicted map kept, for a page to draw)
+        std::ofstream keep(args.option("mfold-out"), std::ios::binary);
+        if (!(keep << text)) throw std::runtime_error("--mfold-out=" + args.option("mfold-out") + ": cannot write it");
+      }
       out.said.push_back(helicoContactState(batch, "cf-mfold", text, args.option("contacts-top")));
     } else {
       out.said.push_back(helicoContactState(batch, args.option("contacts"), readFile(args.option("contacts")), args.option("contacts-top")));
