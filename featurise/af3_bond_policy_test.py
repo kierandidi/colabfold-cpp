@@ -82,6 +82,39 @@ class Af3BondPolicyTest(unittest.TestCase):
         nucleic['sequences'] = [{'dna': dict(id='A', sequence='AC')}]
         self.export(nucleic, 'openbind0', 'both endpoints must be atomized')
 
+    def test_rf3_refuses_only_unrepresentable_annotated_links(self):
+        self.edge(self.export(request(), 'rosettafold3'), 0)  # Existing JSON convention.
+        for atoms, order in [(('SG', 'SG'), 'sing'), (('N', 'C'), 'sing'), (('C', 'N'), 'doub')]:
+            with self.subTest(atoms=atoms, order=order):
+                job = request(atoms=atoms, topology=True)
+                job['bondedAtomOrders'] = [order]
+                self.export(job, 'rosettafold3', 'two standard residue tokens')
+        self.edge(self.export(request(atoms=('C', 'N'), topology=True), 'rosettafold3'), 0)
+        for kind, sequence in [('rna', 'AU'), ('dna', 'AT')]:
+            with self.subTest(kind=kind):
+                job = request(atoms=("O3'", 'P'), topology=True)
+                job['sequences'] = [{kind: dict(id='A', sequence=sequence)}]
+                self.edge(self.export(job, 'rosettafold3'), 0)
+                job['bondedAtomOrders'] = ['doub']
+                self.export(job, 'rosettafold3', 'two standard residue tokens')
+        # A standard Cys already atomized by a ligand link can retain its SG link.
+        job = request(topology=True)
+        job['sequences'].append({'ligand': dict(id='L', ccdCodes=['LIG'])})
+        job['userCCD'] = ("data_LIG\n_chem_comp.id LIG\n_chem_comp.type NON-POLYMER\n"
+                          "loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n"
+                          "_chem_comp_atom.pdbx_model_Cartn_x_ideal\n_chem_comp_atom.pdbx_model_Cartn_y_ideal\n"
+                          "_chem_comp_atom.pdbx_model_Cartn_z_ideal\nC1 C 0 0 0\n")
+        job['bondedAtomPairs'].append([['A', 1, 'SG'], ['L', 1, 'C1']])
+        job['bondedAtomTypes'].append('covale'); job['bondedAtomOrders'].append('sing')
+        features = self.export(job, 'rosettafold3')
+        n = len(integers(features, 'batch.residueIndex'))
+        self.assertEqual(n, 8)  # Six Cys atom tokens, one residue token, one ligand.
+        matrix = struct.unpack('<' + 'f' * (n*n), features['batch.bondMatrix'][1])
+        dense = int(features['batch.dense'][1][0]); chars = integers(features, 'batch.refAtomNameChars')
+        names = [''.join(chr(v + 32) for v in chars[4*t*dense:4*t*dense+4]).strip() for t in range(n)]
+        a = names.index('S')  # RF3 atomized-element naming.
+        self.assertEqual((matrix[n*a+6], matrix[n*6+a]), (1, 1))
+
     def test_lineage_refuses_adjacent_noncanonical_links(self):
         for family in LINEAGE:
             for topology in (False, True):

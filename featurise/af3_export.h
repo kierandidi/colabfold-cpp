@@ -604,7 +604,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::string sequence = upper(trimWs(args.option("sequence")));
   bool haveJob = !args.option("job").empty();
   Expanded request;
-  std::vector<bool> topologyCovalentBonds;
+  std::vector<bool> topologyCovalentBonds, topologySingleBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
   components.rdkitBonds = familyBase(familyName) == "boltz2";
@@ -642,9 +642,12 @@ inline Af3Export exportAf3(const Args& args) {
             if (!Json::absent(values) && (!values->isArray() || values->a.size() != count))
               throw std::runtime_error("Topology bond metadata must match bondedAtomPairs");
           topologyCovalentBonds.assign(count, false);
-          for (size_t i = 0; i < count; ++i)
+          topologySingleBonds.assign(count, false);
+          for (size_t i = 0; i < count; ++i) {
             topologyCovalentBonds[i] = Json::absent(types) || (types->a[i].isString() &&
                 (types->a[i].s == "covale" || types->a[i].s == "disulf"));
+            topologySingleBonds[i] = Json::absent(orders) || (orders->a[i].isString() && orders->a[i].s == "sing");
+          }
         }
       }
     }
@@ -951,6 +954,7 @@ inline Af3Export exportAf3(const Args& args) {
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
   o.topologyCovalentBonds = topologyCovalentBonds;
+  o.topologySingleBonds = topologySingleBonds;
   o.annotatedPolymerBonds = familyBase(familyName) == "alphafold3" || familyBase(familyName) == "intellifold2";
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
   // IntelliFold v2.0.4 maps every supplied connection to token_bonds. Annotated

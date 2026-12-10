@@ -40,6 +40,7 @@ struct FeaturiseOptions {
   std::vector<Mod> modifications;
   std::vector<DeclaredBond> bonds;
   std::vector<bool> topologyCovalentBonds;         // explicit covalent/disulfide bonds from annotated structure topology
+  std::vector<bool> topologySingleBonds;          // canonical backbone exceptions require single order
   bool annotatedPolymerBonds = false;             // AF3/IntelliFold: retain non-implicit annotated polymer links
   bool atomizedTopologyBonds = false;             // OpenBind annotated graph: both endpoints must be atomized
   std::map<int, std::vector<int>> modelResidueNumbers;  // one-based asym ID -> model positions, including crop gaps
@@ -857,6 +858,11 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         std::abs(modelPosition(f) - modelPosition(t)) == 1 && polymerKind(f) && polymerKind(t) &&
         (polymerKind(f) != polymerKind(t) || !linearPolymerBackbone(f, t)))
       throw std::runtime_error("Protenix/Mol1/OpenDDE cannot represent an explicit non-backbone bond between adjacent polymer residues (" + where + ")");
+    const bool rf3Topology = o.declaredPolymerBonds == 3 && i < o.topologyCovalentBonds.size() && o.topologyCovalentBonds[i];
+    const bool rf3Atomized = rf3Topology && (isAtomizedPolymerEnd(f, true) || isAtomizedPolymerEnd(t, true));
+    if (rf3Topology && !fl && !tl && from != to && !rf3Atomized &&
+        !(i < o.topologySingleBonds.size() && o.topologySingleBonds[i] && linearPolymerBackbone(f, t)))
+      throw std::runtime_error("RoseTTAFold3 cannot encode annotated link between two standard residue tokens (" + where + ")");
     bool added;
     if (fl && tl) added = false;
     else if (fl || tl) added = o.declaredPolymerBonds != 0 && isModifiedEnd(fl ? t : f);   // (AF3's own; a rule adds it both ways)
@@ -873,6 +879,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(modelPosition(f) - modelPosition(t)) <= 1)) added = true;
+    else if (rf3Atomized) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)
     else continue;
     if (added && from == to) continue;
