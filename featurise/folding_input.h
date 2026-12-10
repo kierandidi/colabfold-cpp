@@ -46,7 +46,7 @@ inline std::pair<std::string, Json> controls(const Block& block) {
   if (mode != "json" && mode != "controls") throw std::runtime_error("folding_input mode must be controls or json");
   auto payload = json(c.at("json")[0]);
   if (!payload.isObject()) throw std::runtime_error("folding_input JSON must be an object");
-  if (mode == "controls") keys(payload, {"chains", "constraints", "crosslinks", "name", "modelSeeds"}, "folding_input");
+  if (mode == "controls") keys(payload, {"chains", "constraints", "crosslinks", "name", "modelSeeds", "helicoContacts"}, "folding_input");
   return {mode, payload};
 }
 
@@ -139,6 +139,7 @@ inline void resolveJson(Json& job, const fs::path& source, const std::string& mo
     }
   }
   validateTypedBonds(job);
+  helicoContactsFromJob(job, model);
 }
 
 inline void expandCrosslinks(Json& job) {
@@ -504,7 +505,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   field(job, "bondedAtomPairs") = pairs; field(job, "bondedAtomTypes") = types; field(job, "bondedAtomOrders") = orders;
   field(job, "_bondsAreTopology") = boolean(true);
   if (!userCcd.empty()) field(job, "userCCD") = value(userCcd);
-  for (const auto* key : {"name", "modelSeeds", "constraints", "crosslinks"})
+  for (const auto* key : {"name", "modelSeeds", "constraints", "crosslinks", "helicoContacts"})
     if (const auto* v = control.get(key)) field(job, key) = *v;
   return out;
 }

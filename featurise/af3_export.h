@@ -604,6 +604,7 @@ inline Af3Export exportAf3(const Args& args) {
   std::string sequence = upper(trimWs(args.option("sequence")));
   bool haveJob = !args.option("job").empty();
   Expanded request;
+  std::optional<HelicoContacts> helicoContacts;
   std::vector<bool> topologyCovalentBonds, topologySingleBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
@@ -624,6 +625,7 @@ inline Af3Export exportAf3(const Args& args) {
     {
       Json raw = parseJson(text);
       const Json* first = raw.isArray() ? (raw.a.empty() ? nullptr : &raw.a[0]) : &raw;
+      if (first) helicoContacts = helicoContactsFromJob(*first, familyName);
       const Json* ms = first ? first->get("modelSeeds") : nullptr;
       if (ms != nullptr && !ms->isNull()) {
         if (ms->isArray()) for (auto& v : ms->a) seeds.push_back(jsToNumber(&v));
@@ -1167,7 +1169,11 @@ inline Af3Export exportAf3(const Args& args) {
     std::fill(batch.deletionMean.begin(), batch.deletionMean.end(), 0.0f);
   }
   // helico's contact map (helico_contacts.h), which no other family reads: refused for them rather than dropped
-  if (!args.option("contacts").empty()) {
+  if (helicoContacts) {
+    if (!args.option("contacts").empty() || !args.option("contacts-top").empty())
+      throw std::runtime_error("helicoContacts and --contacts/--contacts-top cannot be combined");
+    out.said.push_back(helicoContactState(batch, *helicoContacts));
+  } else if (!args.option("contacts").empty()) {
     if (dialectRow(familyName).name != "helico")
       throw std::runtime_error("--contacts is Helico's contact map (--model=helico); " + familyName + " reads none");
     out.said.push_back(helicoContactState(batch, args.option("contacts"), readFile(args.option("contacts")), args.option("contacts-top")));
