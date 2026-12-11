@@ -29,7 +29,9 @@ int main() {
   auto run = [&](const std::string& sequences, const std::string& bonds, const std::string& extra = "") {
     std::ofstream(path) << R"({"name":"declared-bonds","dialect":"alphafold3","version":3,"modelSeeds":[1],"sequences":[)"
                         << sequences << "],\"bondedAtomPairs\":[" << bonds << "]" << extra << "}";
-    return exportEsmfold2(Args({"unused-output", "--job=" + std::string(path)})).entries;
+    std::vector<std::string> args{"unused-output", "--job=" + std::string(path)};
+    if (extra.find("_bondsAreTopology") != std::string::npos) args.push_back("--annotated-topology");
+    return exportEsmfold2(Args(args)).entries;
   };
   auto protein = [](const std::string& sequence) {
     return R"({"protein":{"id":"A","sequence":")" + sequence + R"("}})";

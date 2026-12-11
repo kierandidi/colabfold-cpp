@@ -43,7 +43,14 @@ int main() {
       std::ofstream(path) << R"({"name":"empty-polymer","dialect":"alphafold3","version":3,"modelSeeds":[1],"sequences":[)"
           << (protein ? R"({"protein":{"id":"A","sequence":"AG","unpairedMsa":"","pairedMsa":"","templates":[]}},)" : "")
           << ligand << "],\"userCCD\":" << jsonString(ccd) << "}";
-      auto out = exportAf3(Args({"unused-output", "--job=" + std::string(path), "--no-weights", "--family=" + std::string(family)}));
+      std::vector<std::string> args{"unused-output", "--job=" + std::string(path), "--no-weights", "--family=" + std::string(family)};
+      if (!protein) {
+        bool refused = false;
+        try { exportAf3(Args(args)); } catch (const std::runtime_error&) { refused = true; }
+        assert(refused);  // Existing ordinary-JSON policy.
+      }
+      args.push_back("--annotated-topology");
+      auto out = exportAf3(Args(args));
       assert(out.tokens == atoms + (protein ? 2 : 0));
       assert(std::stoi(field(out.entries, "batch.sequences").value) >= 1);
       for (const auto& entry : out.entries.list) if (entry.kind == 't')

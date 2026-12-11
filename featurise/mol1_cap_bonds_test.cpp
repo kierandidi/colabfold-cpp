@@ -13,6 +13,7 @@ Component component(const std::string& code, const std::string& type, const std:
 
 FeaturiseOptions options(bool capRule) {
   FeaturiseOptions o;
+  o.annotated = true;
   o.declaredPolymerBonds = 2;
   o.symmetriseBonds = true;
   o.ccdLigandBackboneBonds = capRule;
@@ -43,6 +44,8 @@ int main() {
     // an adjacent disulfide cannot be represented: refuse rather than silently drop it
     auto adjacent = options(capRule);
     adjacent.bonds.push_back({{0, 1, true, "SG"}, {0, 2, true, "SG"}});
+    auto json = adjacent; json.annotated = false;
+    symmetricEdge(featuriseProtein("CC", json), 0, 1, 0);
     try { featuriseProtein("CC", adjacent); assert(false); }
     catch (const std::runtime_error& e) { assert(std::string(e.what()).find("non-backbone bond") != std::string::npos); }
     adjacent.modelResidueNumbers = {{1, {1, 5}}};
@@ -60,6 +63,8 @@ int main() {
   peptideLike.modifications.push_back({0, 1, component("MOD", "PEPTIDE-LIKE", "C")});
   peptideLike.bonds.push_back({{0, 1, true, "C"}, {0, 2, true, "N"}});
   symmetricEdge(featuriseProtein("XY", peptideLike), 0, 1, 1);
+  peptideLike.annotated = false;
+  symmetricEdge(featuriseProtein("XY", peptideLike), 0, 1, 0);
   for (const auto& type : {"L-PEPTIDE LINKING", "DNA LINKING", "RNA LINKING", "?", ".", ""}) {
     auto modified = options(true);
     modified.modifications.push_back({0, 1, component("MOD", type, "C")});

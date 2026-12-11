@@ -18,10 +18,8 @@ int main(int argc, char** argv) {
   try {
     int checks = 0;
     const std::vector<std::function<void(const std::string&)>> readers = {
-      [](const auto& s) { (void)lf::parseCcdComponent(s); },
+      [](const auto& s) { (void)lf::parseCcdComponent(s, true); },
       [](const auto& s) { lf::input::validateStereo(lf::input::cif(s)); },
-      [](const auto& s) { (void)lf::bioemu2::ccdTemplate(s, "TST"); },
-      [](const auto& s) { (void)lf::bioemu2::isLeavingAtomDonor(s, {"N1"}); },
       [](const auto& s) { (void)lf::bioemu2::tier2::component(s); },
     };
     for (const auto& reader : readers) {
@@ -44,6 +42,16 @@ int main(int argc, char** argv) {
         if (!refused) throw std::runtime_error("captured CCD was not explicitly refused");
         ++checks;
       }
+    }
+    // Ordinary readers keep the JavaScript dialect; structural admission above
+    // refuses declared coordination before these shared feature helpers run.
+    for (const auto& flag : {"", "Y N", "Y Y", "N Y", "Y ?", "bad N", "N bad"}) {
+      const auto text = input(flag);
+      (void)lf::parseCcdComponent(text);
+      lf::input::validateStereo(lf::input::cif(text), false);
+      (void)lf::bioemu2::ccdTemplate(text, "TST");
+      (void)lf::bioemu2::isLeavingAtomDonor(text, {"N1"});
+      ++checks;
     }
     if (argc > 1) {
       const auto mixedPath = std::string(argv[1]) + ".mixed-test.cif";
