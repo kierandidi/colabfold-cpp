@@ -246,7 +246,7 @@ inline Json check(const Json& data,const std::vector<Point>& coordinates,const s
   const std::map<std::string,std::vector<double>> presets={
     {"no_violations",{0,0,0,0,0,0,0,0,0,0,0}},{"high_quality",{5,10,0,5,10,1,10,5,0,0,0}},
     {"high_quality_per_residue",{.05,.1,0,.05,.1,.01,.1,.05,0,0,0}}};
-  if(mode!="no_filter" && !presets.count(mode)) throw std::runtime_error("Invalid BIOEMU2_PHYSICALITY preset: "+mode);
+  if(mode!="no_filter" && !presets.count(mode)) throw std::runtime_error("Invalid --physicality preset: "+mode);
   Json result=object();field(result,"status")=value("not_checked");field(result,"reason")={};field(result,"mode")=value(mode);field(result,"stats")=object();
   if(mode=="no_filter") return result;
   Protein p(data);if(p.idx.empty()) return result;
