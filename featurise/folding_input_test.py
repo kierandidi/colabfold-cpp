@@ -127,6 +127,59 @@ class BoundaryTest(unittest.TestCase):
                 body['unpairedMsaPath'] = path.name
                 self.assertEqual(self.prepare(job), expected)
 
+    def test_template_date_is_enforced(self):
+        job = request()
+        template = dict(mmcif=CIF, queryIndices=[0, 1], templateIndices=[0, 1])
+        job['sequences'][0]['protein']['templates'] = [template]
+        flag = ('--max-template-date=2020-01-01',)
+        self.prepare(job, error='release date is unknown', flags=flag)
+        for date, error in [('2019-01-01', None), ('2020-01-01', None),
+                            ('2020-01-02', 'exceeds max-template-date')]:
+            with self.subTest(date=date):
+                template['mmcif'] = CIF + f'_pdbx_audit_revision_history.revision_date {date}\n'
+                self.prepare(job, error=error, flags=flag)
+        self.prepare(job, error='YYYY-MM-DD', flags=('--max-template-date=2020-02-30',))
+        template['coordinateTarget'] = True
+        self.prepare(job, flags=flag)  # Authored targets have no database cutoff.
+
+    def test_reserved_topology_and_insertion_codes_refuse_early(self):
+        job = request(); job['_bondsAreTopology'] = True
+        self.prepare(job, error='reserved for structural')
+        # The common CIF reader omits insertion codes; inspect original rows.
+        text = CIF.replace('_atom_site.B_iso_or_equiv', '_atom_site.pdbx_PDB_ins_code\n_atom_site.B_iso_or_equiv')
+        text = text.replace(' 1 0\n', ' 1 A 0\n')
+        self.prepare(text, '.cif', error='insertion codes')
+
+    def test_incomplete_reference_requires_exact_dictionary_chemistry(self):
+        atom_header = ('loop_\n_chem_comp_atom.comp_id\n_chem_comp_atom.atom_id\n'
+                       '_chem_comp_atom.type_symbol\n_chem_comp_atom.charge\n')
+        bonds = ('loop_\n_chem_comp_bond.comp_id\n_chem_comp_bond.atom_id_1\n'
+                 '_chem_comp_bond.atom_id_2\n_chem_comp_bond.value_order\nCUS C1 N1 SING\n')
+        reference = ('data_CUS\n_chem_comp.id CUS\n_chem_comp.type NON-POLYMER\n' + atom_header +
+                     '_chem_comp_atom.model_Cartn_x\n_chem_comp_atom.model_Cartn_y\n'
+                     '_chem_comp_atom.model_Cartn_z\nCUS C1 C 0 0 0 0\nCUS N1 N 0 1.5 0 0\n' + bonds)
+        dictionary = self.root / 'components.cif'; dictionary.write_text(reference)
+        source = ('data_input\n_chem_comp.id CUS\n_chem_comp.type NON-POLYMER\n' + atom_header +
+                  'CUS C1 C 0\nCUS N1 N 0\n' + bonds +
+                  'loop_\n_atom_site.id\n_atom_site.group_PDB\n_atom_site.type_symbol\n'
+                  '_atom_site.label_atom_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n'
+                  '_atom_site.label_seq_id\n_atom_site.auth_seq_id\n'
+                  '_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n'
+                  '1 HETATM C C1 CUS A . 1 4 5 6\n2 HETATM N N1 CUS A . 1 5.5 5 6\n')
+        flags = (f'--ccd={dictionary}',)
+        prepared = self.prepare(source, '.cif', flags=flags)
+        self.assertIn('_chem_comp_atom.model_Cartn_x', prepared['userCCD'])
+        for original, changed in [('CUS N1 N 0', 'CUS N1 N 1'), ('CUS C1 C 0', 'CUS C1 C ?'),
+                                  ('CUS N1 N 0', 'CUS N1 O 0'), ('CUS C1 N1 SING', 'CUS C1 N1 DOUB'),
+                                  ('CUS N1 N 0\n', '')]:
+            with self.subTest(change=changed):
+                self.prepare(source.replace(original, changed), '.cif', flags=flags,
+                             error='incomplete reference conflicts')
+        # An unknown charge in both sources still supplies no charge authority.
+        dictionary.write_text(reference.replace('CUS C1 C 0', 'CUS C1 C ?'))
+        self.prepare(source.replace('CUS C1 C 0', 'CUS C1 C ?'), '.cif', flags=flags,
+                     error='incomplete reference conflicts')
+
     def test_structural_sequence_numbering(self):
         out=self.prepare(CIF,'.cif')
         self.assertEqual(out['sequences'][0]['protein']['sequence'],'AG')
@@ -344,7 +397,7 @@ _condition_coordinate_1_atom.val2
                 with self.subTest(symbol=symbol, port=port):
                     out = self.root / f'{symbol}-{port}'
                     result = subprocess.run([str(BINARY), f'{port}-featurise', str(out),
-                                             '--no-weights', '--family=alphafold3', f'--job={source}'],
+                                             '--no-weights', '--annotated-topology', '--family=alphafold3', f'--job={source}'],
                                             capture_output=True, text=True)
                     if atomic_number is None:
                         self.assertNotEqual(result.returncode, 0)

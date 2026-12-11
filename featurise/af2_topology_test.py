@@ -63,7 +63,7 @@ class Af2TopologyTest(unittest.TestCase):
         source.write_text(json.dumps(job))
         result = subprocess.run([str(self.binary), str(path), f'--job={source}',
                                  f'--weights={self.root / family}', '--recycles=1',
-                                 '--max-msa=4', '--max-extra=4', *flags], capture_output=True, text=True)
+                                 '--max-msa=4', '--max-extra=4', '--annotated-topology', *flags], capture_output=True, text=True)
         if error:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(error, result.stderr)

@@ -38,19 +38,19 @@ static int inputMain(int argc, char** argv, bool publish) {
     const auto source = args.option("input"), out = args.option("out");
     if (source.empty() || out.empty()) throw std::runtime_error("--input=<path> and --out=<path> are required");
     if (publish) {
-      lf::input::finalize(source, out, args.option("family", "alphafold3"));
+      lf::input::finalize(source, out, args.option("family", "alphafold3"), args.option("physicality", "high_quality"));
     } else {
       auto prepared = lf::input::prepare(source, args);
       lf::input::fs::create_directories(out);
-      lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
-      // Always overwrite the private reference, including for a later JSON job.
-      lf::input::write(lf::input::fs::path(out) / "annotation_source.cif", lf::input::serialize(prepared.source));
-      if (!prepared.source.empty())
-        lf::input::write(args.option("prepared",(lf::input::fs::path(out) / "prepared_input.cif").string()), lf::input::serialize(prepared.source));
+      auto publicSource = prepared.source;
+      if (publicSource.empty()) publicSource["folding_input"] = {
+          {"version", {"1"}}, {"mode", {"json"}}, {"json", {lf::input::dump(prepared.job)}}};
+      lf::input::write(args.option("prepared",(lf::input::fs::path(out) / "prepared_input.cif").string()), lf::input::serialize(publicSource));
       // AF2's existing exporter takes alignments as files. Keep this conversion
       // native, alongside the common JSON/CIF validation.
+      lf::Json flags = lf::input::array();
+      if (!prepared.source.empty()) flags.a.push_back(lf::input::value("--annotated-topology"));
       if (lf::input::af2(args.option("family"))) {
-        lf::Json flags = lf::input::array();
         std::vector<std::string> unpaired, paired;
         bool hasPaired = false;
         for (auto& entry : lf::input::field(prepared.job, "sequences").a) {
@@ -75,11 +75,11 @@ static int inputMain(int argc, char** argv, bool publish) {
         auto join = [](const std::vector<std::string>& v) { std::string s; for (const auto& p : v) { if (p.find(',') != std::string::npos) throw std::runtime_error("AF2 MSA paths cannot contain commas"); s += (s.empty() ? "" : ",") + p; } return s; };
         flags.a.push_back(lf::input::value("--a3m=" + join(unpaired)));
         if (hasPaired) flags.a.push_back(lf::input::value("--paired-a3m=" + join(paired)));
-        lf::input::write(lf::input::fs::path(out) / "featurise-flags.json", lf::input::dump(flags));
-        lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
+      }
+      lf::input::write(lf::input::fs::path(out) / "featurise-flags.json", lf::input::dump(flags));
+      lf::input::write(lf::input::fs::path(out) / "job.json", lf::input::dump(prepared.job));
       // Always overwrite the private reference, including for a later JSON job.
       lf::input::write(lf::input::fs::path(out) / "annotation_source.cif", lf::input::serialize(prepared.source));
-      }
     }
     return 0;
   } catch (const std::exception& e) { fprintf(stderr, "Error: %s\n", e.what()); return 1; }

@@ -12,10 +12,10 @@ inline double dot(const Vec3& a, const Vec3& b) { return a[0]*b[0]+a[1]*b[1]+a[2
 inline double determinant(const Vec3& a, const Vec3& b, const Vec3& c) {
   return a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0]);
 }
-inline void validateStereo(const Block& block) {
+inline void validateStereo(const Block& block, bool annotated = true) {
   if (const auto found = block.find("chem_comp_bond"); found != block.end()) {
     const auto& bonds = found->second;
-    for (size_t i = 0; i < bonds.at("atom_id_1").size(); ++i)
+    if (annotated) for (size_t i = 0; i < bonds.at("atom_id_1").size(); ++i)
       rejectDeclaredCcdMetalBond(upper(at(bonds, "pdbx_metal_coordination_flag", i)),
                                 upper(at(bonds, "pdbx_metal_pi_flag", i)));
   }
@@ -113,14 +113,14 @@ inline void validateStereo(const Block& block) {
     if(expected!=(sign>0?"Z":"E")) throw std::runtime_error("Declared CCD E/Z stereochemistry conflicts with its reference geometry");
   }
 }
-inline void validateCcdReferences(const std::string& text) {
+inline void validateCcdReferences(const std::string& text, bool annotated = true) {
   std::string part;
   for (const auto& token : rfd4p::cif::tokenize(text, true)) {
     if (!token.quoted && token.value.rfind("data_", 0) == 0 && !part.empty()) {
-      validateStereo(cif(part)); part.clear();
+      validateStereo(cif(part), annotated); part.clear();
     }
     part += (token.quoted ? quote(token.value) : token.value) + "\n";
   }
-  if (!part.empty()) validateStereo(cif(part));
+  if (!part.empty()) validateStereo(cif(part), annotated);
 }
 } // namespace lf::input

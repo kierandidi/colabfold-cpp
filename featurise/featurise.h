@@ -41,6 +41,7 @@ struct FeaturiseOptions {
   std::vector<DeclaredBond> bonds;
   std::vector<bool> topologyCovalentBonds;         // explicit covalent/disulfide bonds from annotated structure topology
   std::vector<bool> topologySingleBonds;          // canonical backbone exceptions require single order
+  bool annotated = false;
   bool annotatedPolymerBonds = false;             // AF3/IntelliFold: retain non-implicit annotated polymer links
   bool atomizedTopologyBonds = false;             // OpenBind annotated graph: both endpoints must be atomized
   std::map<int, std::vector<int>> modelResidueNumbers;  // one-based asym ID -> model positions, including crop gaps
@@ -751,6 +752,11 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   for (auto& span : b.modifiedSpans) if (!span.oneToken) bondedGroups.push_back({span.from, &span.bonds});
   for (size_t k = 0; k < ligands.size(); ++k) if (!freeResidue(k)) bondedGroups.push_back({ligandStart[k], &ligands[k].bonds});
   int chainCount = (int)chains.size();
+  auto globalResidue = [&](const BondEnd& e) {
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    return global;
+  };
   auto tokenOfEndpoint = [&](const BondEnd& e, const std::string& where) -> int {
     if (e.asym < 0) throw std::runtime_error(where + ": chain " + std::to_string(e.asym) + " is not one this batch has");
     if (e.asym >= chainCount) {
@@ -764,10 +770,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         if (e.hasAtom && ligand.atoms[part->from + k].name == e.atom) return ligandStart[li] + part->from + k;
       throw std::runtime_error(where + ": " + part->code + " has no atom " + (e.hasAtom ? e.atom : "undefined"));
     }
-    int global = e.residue - 1;
-    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
     if (e.residue < 1 || e.residue > (int)chains[e.asym].size())
       throw std::runtime_error(where + ": residue " + std::to_string(e.residue) + " is past the end of chain " + std::to_string(e.asym));
+    const int global = globalResidue(e);
     const ModifiedSpan* span = nullptr;
     for (auto& s : b.modifiedSpans) if (s.residue == global) { span = &s; break; }
     if (!span) {
@@ -799,8 +804,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   std::vector<Resolved> declared;
   auto isLigandEnd = [&](const BondEnd& e) { return e.asym >= chainCount; };
   auto isModifiedEnd = [&](const BondEnd& e) {
-    int global = e.residue - 1;
-    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    const int global = globalResidue(e);
     for (auto& s : b.modifiedSpans) if (s.residue == global && !s.standard) return true;   // (rf3's atomised standard one is not)
     return false;
   };
@@ -818,8 +822,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   };
   auto isAtomizedPolymerEnd = [&](const BondEnd& e, bool includeStandard = false) {
     if (isLigandEnd(e)) return false;
-    int global = e.residue - 1;
-    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    const int global = globalResidue(e);
     for (auto& s : b.modifiedSpans) if (s.residue == global && !s.oneToken && (includeStandard || !s.standard)) return true;
     return false;
   };
@@ -828,18 +831,16 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   // (protenix/data/core/parser.py:2545-2570; featurizer.py:483-498)
   auto isCcdLigandEnd = [&](const BondEnd& e) {
     if (isLigandEnd(e)) return true;
-    int global = e.residue - 1;
-    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    const int global = globalResidue(e);
     const auto& kind = residues[global].modification.type;
-    return kind == "PEPTIDE-LIKE" || (!kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
+    return (o.annotated && kind == "PEPTIDE-LIKE") || (!kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
            kind.find("DNA") == std::string::npos && kind.find("RNA") == std::string::npos);
   };
   // Protenix/Mol/OpenDDE remove continuous polymer bonds from the network. Only the
   // canonical backbone is implicit in relative positions; refuse other authored links.
   auto polymerKind = [&](const BondEnd& e) {
     if (isLigandEnd(e)) return 0;
-    int global = e.residue - 1;
-    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    const int global = globalResidue(e);
     if (!residues[global].modified) return kinds[e.asym] == "protein" ? 1 : 2;
     const auto& type = residues[global].modification.type;
     if (type.find("PEPTIDE") != std::string::npos && type != "PEPTIDE-LIKE") return 1;
@@ -854,7 +855,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       b.declaredBondMatrix[(size_t)from * tokens + to] = 1;
     }
     const bool fl = isLigandEnd(f), tl = isLigandEnd(t);
-    if (o.declaredPolymerBonds == 2 && !fl && !tl && f.asym == t.asym &&
+    if (o.annotated && o.declaredPolymerBonds == 2 && !fl && !tl && f.asym == t.asym &&
         std::abs(modelPosition(f) - modelPosition(t)) == 1 && polymerKind(f) && polymerKind(t) &&
         (polymerKind(f) != polymerKind(t) || !linearPolymerBackbone(f, t)))
       throw std::runtime_error("Protenix/Mol1/OpenDDE cannot represent an explicit non-backbone bond between adjacent polymer residues (" + where + ")");
@@ -930,8 +931,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         const Component& whole = li < (int)o.ligands.size() ? o.ligands[li] : ligand;
         graph = whole.residues.empty() ? &whole.graph : &whole.residues[end.residue - 1 >= 0 && end.residue - 1 < (int)whole.residues.size() ? end.residue - 1 : 0].graph;
       } else {
-        int global = end.residue - 1;
-        for (int before = 0; before < end.asym; ++before) global += (int)chains[before].size();
+        const int global = globalResidue(end);
         const ModifiedSpan* span = nullptr;
         for (auto& sp : b.modifiedSpans) if (sp.residue == global) { span = &sp; break; }
         if (span) {

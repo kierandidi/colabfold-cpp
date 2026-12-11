@@ -1,5 +1,6 @@
 // Differential CPU test against the unchanged LocalFold checker and featurizer.
-// Usage: node bioemu2_physicality_test.mjs LOCALFOLD_CHECKOUT CPP_TEST_BINARY
+// Usage: node --js-float16array bioemu2_physicality_test.mjs LOCALFOLD_CHECKOUT/js CPP_TEST_BINARY
+// Node 26+ needs no --js-float16array flag.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

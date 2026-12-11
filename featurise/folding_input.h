@@ -76,10 +76,37 @@ inline void validateMsa(const std::string& text, size_t length, const std::strin
   check();
 }
 
-inline void resolveJson(Json& job, const fs::path& source, const std::string& model) {
+inline void templateDate(const Block& block, const std::string& cutoff) {
+  if (cutoff.empty()) return;
+  // CIF dates use ISO order, so the oldest revision is also the lexical minimum.
+  auto valid = [](const std::string& date) {
+    if (date.size() != 10 || date[4] != '-' || date[7] != '-') return false;
+    for (size_t i = 0; i < date.size(); ++i)
+      if (i != 4 && i != 7 && !std::isdigit((unsigned char)date[i])) return false;
+    const int year = std::stoi(date.substr(0,4)), month = std::stoi(date.substr(5,2)), day = std::stoi(date.substr(8,2));
+    const int days[] = {0,31,28,31,30,31,30,31,31,30,31,30,31};
+    return year > 0 && month >= 1 && month <= 12 && day >= 1 &&
+        day <= days[month] + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+  };
+  if (!valid(cutoff)) throw std::runtime_error("max-template-date must be YYYY-MM-DD");
+  std::string released;
+  for (const auto& field : {std::pair{"pdbx_audit_revision_history", "revision_date"},
+                            std::pair{"database_PDB_rev", "date"}}) {
+    const auto cat = block.find(field.first);
+    if (cat == block.end() || !cat->second.count(field.second)) continue;
+    for (const auto& date : cat->second.at(field.second))
+      if (!absent(date) && (released.empty() || date < released)) released = date;
+  }
+  if (!valid(released)) throw std::runtime_error("Template release date is unknown; cannot enforce max-template-date");
+  if (released > cutoff) throw std::runtime_error("Template release date exceeds max-template-date");
+}
+
+inline void resolveJson(Json& job, const fs::path& source, const std::string& model, bool annotated = false, const std::string& cutoff = "") {
   if (!job.isObject()) throw std::runtime_error("Give one JSON request object per native fold");
+  if (!annotated && job.get("_bondsAreTopology"))
+    throw std::runtime_error("_bondsAreTopology is reserved for structural prepare-input output");
   fileField(job, "userCCD", "userCCDPath", source);
-  if (const auto* ccd = job.get("userCCD"); !Json::absent(ccd)) validateCcdReferences(string(ccd, "userCCD"));
+  if (const auto* ccd = job.get("userCCD"); !Json::absent(ccd)) validateCcdReferences(string(ccd, "userCCD"), annotated);
   auto& entries = field(job, "sequences");
   if (!entries.isArray() || entries.a.empty()) throw std::runtime_error("No sequences in the folding request");
   std::set<std::string> ids;
@@ -114,7 +141,7 @@ inline void resolveJson(Json& job, const fs::path& source, const std::string& mo
     if (auto* templates = body.get("templates")) {
       if (templates->isNull()) throw std::runtime_error("templates: null requests a database search; provide resolved templates (or [] for no search)");
       if (!templates->isArray()) throw std::runtime_error("templates must be a list");
-      if (!templates->a.empty() && (ef2(model) || model == "bioemu2"))
+      if (!templates->a.empty() && !annotatedPolicy(model).templates)
         throw std::runtime_error(model + " has no encoder for a coordinate template");
       if (af2(model) && templates->a.size() > 1) throw std::runtime_error("Native AlphaFold 2 supports at most one template per chain");
       for (auto& t : field(body, "templates").a) {
@@ -123,6 +150,8 @@ inline void resolveJson(Json& job, const fs::path& source, const std::string& mo
         const auto text = string(t.get("mmcif"), "template mmcif");
         auto block = cif(text);
         if (!block.count("atom_site")) throw std::runtime_error("Template has no atom sites");
+        const auto* target = t.get("coordinateTarget");
+        if (!target || !target->b) templateDate(block, cutoff);
         const auto *q = t.get("queryIndices"), *ti = t.get("templateIndices");
         // Match the common reader's AlphaFold < 3.0.4 empty-map compatibility.
         static const Json emptyIndices = array();
@@ -207,15 +236,75 @@ struct SourceResidue {
   std::vector<int> atoms;
 };
 
+// RCSB coordinate files include complete component graphs but often no reference
+// coordinates. Reuse a named dictionary entry only when every declared chemical
+// field and the complete atom/bond inventory agree; never replace custom chemistry.
+inline std::string structuralReference(const Block& entry, const std::string& code,
+                                       const ComponentSource& source) {
+  const auto& atoms = entry.at("chem_comp_atom");
+  bool coordinates = false;
+  for (const auto& [key, values] : atoms)
+    if (key.find("Cartn_") != std::string::npos)
+      for (const auto& v : values) coordinates |= std::isfinite(rfd4p::cif::safeFloat(v));
+  if (coordinates) return serialize(entry, code);
+  const auto text = source.file.empty() ? ccdText(code) : ccdFileText(source.file, code);
+  const auto reference = cif(text);
+  auto mismatch = [&]() { throw std::runtime_error(code + ": incomplete reference conflicts with the named CCD; provide a complete custom CCD"); };
+  if (entry.count("chem_comp")) for (const auto* field : {"type", "mon_nstd_parent_comp_id", "one_letter_code", "pdbx_formal_charge"})
+    if (entry.at("chem_comp").count(field) &&
+        upper(at(entry.at("chem_comp"), field, 0)) != upper(at(reference.at("chem_comp"), field, 0))) mismatch();
+  for (const auto* category : {"chem_comp_atom", "chem_comp_bond"}) {
+    auto left = entry.find(category), right = reference.find(category);
+    if (left == entry.end() || right == reference.end()) {
+      if (left != entry.end() || right != reference.end()) mismatch();
+      continue;
+    }
+    const bool atom = std::string(category) == "chem_comp_atom";
+    auto key = [&](const Category& cat, size_t row) {
+      if (atom) return at(cat, "atom_id", row);
+      const auto a = at(cat, "atom_id_1", row), b = at(cat, "atom_id_2", row);
+      return std::min(a,b) + "\n" + std::max(a,b);
+    };
+    std::map<std::string, size_t> rows;
+    for (size_t i = 0; i < right->second.begin()->second.size(); ++i)
+      if (!rows.emplace(key(right->second, i), i).second) mismatch();
+    if (rows.size() != left->second.begin()->second.size()) mismatch();
+    std::set<std::string> seen;
+    for (size_t i = 0; i < left->second.begin()->second.size(); ++i) {
+      if (!seen.insert(key(left->second, i)).second) mismatch();
+      const auto found = rows.find(key(left->second, i));
+      if (found == rows.end()) mismatch();
+      for (const auto* field : {"type_symbol", "charge", "value_order", "pdbx_aromatic_flag",
+                                "pdbx_leaving_atom_flag", "pdbx_stereo_config",
+                                "pdbx_metal_coordination_flag", "pdbx_metal_pi_flag"}) {
+        if (!left->second.count(field)) continue;
+        const auto value = at(left->second, field, i);
+        if (std::string(field) == "charge" && absent(value)) mismatch();
+        if (upper(value) != upper(at(right->second, field, found->second))) mismatch();
+      }
+    }
+  }
+  return text;
+}
+
+inline std::vector<rfd4p::cif::Bond> structuralBonds(rfd4p::cif::AtomSite& atoms, const Block& source) {
+  Block normalized = source;
+  if (normalized.count("struct_conn") && normalized.at("struct_conn").count("conn_type_id"))
+    for (auto& type : normalized.at("struct_conn").at("conn_type_id"))
+      if (type == "disulf") type = "covale";
+  return rfd4p::cif::buildBonds(atoms, normalized);
+}
+
 inline void validateAtomIdentities(const rfd4p::cif::AtomSite& atoms, const ComponentSource& components,
                                    const std::string& model) {
   std::map<std::pair<std::string, bool>, Component> references;
   const auto& standard = standardComponentTexts();
   for (size_t i = 0; i < atoms.n; ++i) {
+    if (rfd4p::links::isHydrogen(atoms.element[i])) continue; // Predictors consume heavy atoms.
     const auto& code = atoms.resName[i];
     // Canonical polymers use fixed exporter tables; BioEmu also uses these for
     // canonical CCD ligands. All other entries follow ComponentSource precedence.
-    const bool fixed = standard.count(code) && (atoms.isPolymer[i] || model == "bioemu2");
+    const bool fixed = standard.count(code) && (atoms.isPolymer[i] || annotatedPolicy(model).fixedLigandReference);
     const auto key = std::make_pair(code, fixed);
     auto entry = references.find(key);
     if (entry == references.end())
@@ -236,6 +325,9 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   if (!block.count("atom_site")) throw std::runtime_error("A sequence-only CIF requires folding_input mode=json");
   auto atoms = rfd4p::cif::readAtomSite(block);
   if (!atoms.n) throw std::runtime_error("CIF contains no atoms in its first conformer");
+  for (auto row : atoms.selected)
+    if (!absent(at(block.at("atom_site"), "pdbx_PDB_ins_code", row)))
+      throw std::runtime_error("Native folding cannot yet preserve residue insertion codes; use an explicitly renumbered input");
   rfd4p::cif::deriveChemistry(atoms, block);
   bool observed = false;
   for (size_t i = 0; i < atoms.n; ++i) observed |= std::isfinite(atoms.x[i]) && std::isfinite(atoms.y[i]) && std::isfinite(atoms.z[i]);
@@ -253,10 +345,20 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
       throw std::runtime_error("Native folding has no encoder for " + name);
 
   ComponentSource components(args);
+  components.annotated = true;
   std::string userCcd;
+  std::set<std::string> needed(atoms.resName.begin(), atoms.resName.end());
+  std::set<std::string> entities;
+  for (auto row : atoms.selected) entities.insert(at(block.at("atom_site"), "label_entity_id", row));
+  if (block.count("entity_poly_seq")) {
+    const auto& seq = block.at("entity_poly_seq");
+    if (seq.count("mon_id")) for (size_t i = 0; i < seq.at("mon_id").size(); ++i)
+      if (entities.count(at(seq, "entity_id", i))) needed.insert(at(seq, "mon_id", i));
+  }
   if (block.count("chem_comp")) {
     const auto& comp = block.at("chem_comp");
     if (comp.count("id")) for (const auto& code : comp.at("id")) {
+      if (!needed.count(code)) continue;
       Block entry;
       for (const auto* cat : {"chem_comp", "chem_comp_atom", "chem_comp_bond"}) {
         auto it = block.find(cat);
@@ -268,7 +370,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
             for (const auto& [key, values] : it->second) entry[cat][key].push_back(values[i]);
       }
       // A chem_comp identity row alone does not override a complete dictionary.
-      if (entry.count("chem_comp_atom")) userCcd += serialize(entry, code);
+      if (entry.count("chem_comp_atom")) userCcd += structuralReference(entry, code, components);
     }
   }
   if (!userCcd.empty()) components.addUserCcd(userCcd);
@@ -294,7 +396,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     }
     residues.push_back(res);
   }
-  auto bonds = rfd4p::cif::buildBonds(atoms, block);
+  auto bonds = structuralBonds(atoms, block);
   // Keep typed authored edges; inferred polymer edges are also part of the
   // structural topology. Metal coordination is refused by resolveJson below.
   Json pairs = array(), orders = array(), types = array();
@@ -306,10 +408,10 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   for (const auto& b : bonds) {
     int l = atomResidue[b.u], r = atomResidue[b.v];
     if (l == r) continue;
-    if (ef2(model) && b.type != rfd4p::tables::BT_ANY && b.type != rfd4p::tables::BT_SINGLE)
+    if (annotatedPolicy(model).singleInterResidue && b.type != rfd4p::tables::BT_ANY && b.type != rfd4p::tables::BT_SINGLE)
       throw std::runtime_error(model + " supports only single inter-residue bonds");
     // These families retain standard proteins as one token per residue.
-    if ((model == "boltz2" || model == "chai1" || model == "bioemu2") &&
+    if (annotatedPolicy(model).oneResiduePairEdge &&
         residues[l].kind == "protein" && residues[r].kind == "protein" &&
         aminoAcids().count(residues[l].code) && aminoAcids().count(residues[r].code) &&
         !residuePairs.insert(std::minmax(l, r)).second)
@@ -536,7 +638,7 @@ inline Prepared prepare(const fs::path& source, const Args& args) {
   auto* seeds = job.get("modelSeeds");
   if (!seeds || !seeds->isArray() || seeds->a.size() != 1) throw std::runtime_error("Give one seed per native fold");
   integer(seeds->a[0], "model seed");
-  resolveJson(job, source, args.option("family", "alphafold3"));
+  resolveJson(job, source, args.option("family", "alphafold3"), !result.source.empty(), args.option("max-template-date"));
   expandCrosslinks(job);
   // A public prepared_input.cif can live elsewhere than its source. Resolve
   // external controls before publishing it, without duplicating the generated

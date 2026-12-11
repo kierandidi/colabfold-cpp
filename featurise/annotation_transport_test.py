@@ -212,7 +212,8 @@ class AnnotationTransportTest(unittest.TestCase):
     def test_bioemu_oxt_does_not_change_physicality_or_confidence(self):
         source = self.annotated()
         self.prepare(source)
-        self.run_native('bioemu2-featurise', self.native, f'--job={self.native / "job.json"}')
+        self.run_native('bioemu2-featurise', self.native, f'--job={self.native / "job.json"}',
+                        '--physicality', *json.loads((self.native / 'featurise-flags.json').read_text()))
         raw = self.prediction()
         raw['_atom_site.label_asym_id'] = ['X'] * 9
         args = ('finalize-output', f'--input={self.native / "job.json"}',
@@ -237,7 +238,8 @@ class AnnotationTransportTest(unittest.TestCase):
         source['_atom_site.label_atom_id'][-1] = 'OXT'
         source['_condition_distance_2_atom.idx1'] = ['9']
         self.prepare(source)
-        self.run_native('bioemu2-featurise', self.native, f'--job={self.native / "job.json"}')
+        self.run_native('bioemu2-featurise', self.native, f'--job={self.native / "job.json"}',
+                        '--physicality', *json.loads((self.native / 'featurise-flags.json').read_text()))
         publish()
         actual = fields(self.output.read_text())
         oxt = actual['_atom_site.label_atom_id'].index('OXT')

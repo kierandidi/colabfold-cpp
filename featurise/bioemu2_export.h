@@ -494,8 +494,10 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     conf += std::string(firstBond ? "" : ",") + "[" + std::to_string(ai->second) + "," + std::to_string(bi->second) + "]";
     firstBond = false;
   }
-  out.confidence = conf + "],\"physicality\":" +
-      input::dump(bioemu2::physicality::metadata(F, job, outputResidue)) + "}";
+  out.confidence = conf + "]";
+  if (args.has("physicality")) out.confidence += ",\"physicality\":" +
+      input::dump(bioemu2::physicality::metadata(F, job, outputResidue));
+  out.confidence += "}";
   out.said = std::to_string(T) + " tokens, " + std::to_string(F.atoms) + " atoms (" + std::to_string(N) + " padded), "
            + std::to_string(S) + " MSA rows, " + mode
            + (x0.empty() ? "" : ", propagating " + jsNumber(propagationSteps) + " step(s)") + " -> " + args.positional;

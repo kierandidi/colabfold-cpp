@@ -77,7 +77,6 @@ inline bool finiteNumber(const std::string& v) {      // Number.isFinite(Number(
 }
 
 inline Template ccdTemplate(const std::string& text, const std::string& code, bool removeLeaving = false) {
-  rejectDeclaredCcdMetalBonds(text);
   CifLoop loop = loopOf(text, "_chem_comp_atom");
   auto col = [&](const std::string& name) {
     auto it = std::find(loop.columns.begin(), loop.columns.end(), name);
@@ -156,7 +155,6 @@ inline Template dropAtoms(const Template& t, const std::vector<std::string>& dro
 }
 
 inline bool isLeavingAtomDonor(const std::string& text, const std::vector<std::string>& bondAtomNames) {
-  rejectDeclaredCcdMetalBonds(text);
   CifLoop loop = loopOf(text, "_chem_comp_atom");
   auto col = [&](const std::string& name) { return std::find(loop.columns.begin(), loop.columns.end(), name) - loop.columns.begin(); };
   std::set<std::string> leaving;

@@ -42,6 +42,8 @@ class Af3BondPolicyTest(unittest.TestCase):
         source.write_text(json.dumps(job))
         command = [str(self.binary), str(path), '--no-weights', '--wide-tokens',
                    f'--family={family}', f'--job={source}', '--seed=7']
+        if job.get("_bondsAreTopology"):
+            command.append("--annotated-topology")
         result = subprocess.run(command, capture_output=True, text=True)
         if error:
             self.assertNotEqual(result.returncode, 0)
@@ -60,11 +62,11 @@ class Af3BondPolicyTest(unittest.TestCase):
     def test_intellifold_connections_and_implicit_backbone(self):
         for topology in (False, True):
             with self.subTest(topology=topology):
-                self.edge(self.export(request(topology=topology), 'intellifold2'), 1)
+                self.edge(self.export(request(topology=topology), 'intellifold2'), int(topology))
                 canonical = request(atoms=('C', 'N'), topology=topology)
-                self.edge(self.export(canonical, 'intellifold2'), 0 if topology else 1)
+                self.edge(self.export(canonical, 'intellifold2'), 0)
                 canonical['modelResidueNumbering']['A'] = [1, 5]
-                self.edge(self.export(canonical, 'intellifold2'), 1)
+                self.edge(self.export(canonical, 'intellifold2'), int(topology))
 
     def test_openbind_atomizes_only_annotated_nonbackbone_links(self):
         plain = self.export(request(), 'openbind0')
@@ -163,9 +165,12 @@ class Af3BondPolicyTest(unittest.TestCase):
             for topology in (False, True):
                 with self.subTest(family=family, topology=topology):
                     job = request(topology=topology)
-                    self.export(job, family, 'non-backbone bond between adjacent polymer residues')
-                    job['bondedAtomPairs'][0].reverse()
-                    self.export(job, family, 'non-backbone bond between adjacent polymer residues')
+                    for _ in range(2):
+                        if topology:
+                            self.export(job, family, 'non-backbone bond between adjacent polymer residues')
+                        else:
+                            self.edge(self.export(job, family), 0)  # Unchanged native JSON policy.
+                        job['bondedAtomPairs'][0].reverse()
 
     def test_lineage_keeps_model_gaps_and_interchain_links(self):
         for family in LINEAGE:

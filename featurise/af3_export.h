@@ -30,6 +30,7 @@
 #include "search.h"
 #include "templates.h"
 #include "helico_contacts.h"
+#include "annotated_policy.h"
 
 namespace lf {
 
@@ -79,8 +80,9 @@ inline ChainModification modifySpec(const std::string& spec, const std::string& 
 struct ComponentSource {
   std::map<std::string, Component> user;
   std::string file;                  // --ccd=<components.cif[.gz]>
+  bool annotated = false;
   bool rdkitBonds = false;           // boltz2: the dictionary's bonds typed by RDKit's aromaticity
-  explicit ComponentSource(const Args& args) : file(args.option("ccd")) {}
+  explicit ComponentSource(const Args& args) : file(args.option("ccd")), annotated(args.has("annotated-topology")) {}
   void addUserCcd(const std::string& text) {
     std::vector<size_t> starts;
     for (size_t at = 0; at < text.size(); at = text.find('\n', at), at = at == std::string::npos ? text.size() : at + 1)
@@ -88,15 +90,15 @@ struct ComponentSource {
     // text.split(/^(?=data_)/m): the piece before the first data_ is a block too, kept only if it starts with data_
     for (size_t i = 0; i < starts.size(); ++i) {
       std::string block = text.substr(starts[i], (i + 1 < starts.size() ? starts[i + 1] : text.size()) - starts[i]);
-      Component c = parseCcdComponent(block);
+      Component c = parseCcdComponent(block, annotated);
       user[upper(c.code)] = c;
     }
   }
   Component get(const std::string& code) const {
     auto it = user.find(upper(code));
     if (it != user.end()) return it->second;
-    if (const std::string* block = crosslinkerComponent(code)) return parseCcdComponent(*block);   // crosslinks.h
-    Component c = parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code));
+    if (const std::string* block = crosslinkerComponent(code)) return parseCcdComponent(*block, annotated);   // crosslinks.h
+    Component c = parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code), annotated);
     return rdkitBonds ? chem::rdkitAromatic(c) : c;
   }
 };
@@ -536,6 +538,8 @@ inline ResidueNumbering readResidueNumbering(const Args& args) {
   if (args.option("job").empty()) return {};
   Json document = parseJson(readFile(args.option("job")));
   const Json& job = document.isArray() ? document.a.at(0) : document;
+  if (job.get("_bondsAreTopology") && !args.has("annotated-topology"))
+    throw std::runtime_error("_bondsAreTopology is reserved for prepare-input; use its featurise-flags.json");
   return {residueNumbers(job, "modelResidueNumbering"), residueNumbers(job, "residueNumbering")};
 }
 
@@ -610,6 +614,7 @@ inline Af3Export exportAf3(const Args& args) {
   ComponentSource components(args);
   components.rdkitBonds = familyBase(familyName) == "boltz2";
   Alignment alignment;
+  bool annotated = args.has("annotated-topology");
   bool jobAlignment = false;
   bool trainingHits = false;                              // a training entry's UniProt hits: paired by species at any depths
   std::vector<std::string> chainUnpaired, chainPaired;   // a job's own alignments, one a polymer chain (chai-1's route)
@@ -636,13 +641,12 @@ inline Af3Export exportAf3(const Args& args) {
       if (topology != nullptr) {
         if (topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
         if (topology->b) {
+          annotated = components.annotated = true;
           const Json* pairs = first->get("bondedAtomPairs");
           const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
           const Json* orders = first->get("bondedAtomOrders");
           const Json* types = first->get("bondedAtomTypes");
-          for (const auto* values : {orders, types})
-            if (!Json::absent(values) && (!values->isArray() || values->a.size() != count))
-              throw std::runtime_error("Topology bond metadata must match bondedAtomPairs");
+          // jobFromJson already validates typed-bond metadata.
           topologyCovalentBonds.assign(count, false);
           topologySingleBonds.assign(count, false);
           for (size_t i = 0; i < count; ++i) {
@@ -725,7 +729,7 @@ inline Af3Export exportAf3(const Args& args) {
     }
     if (job.hasSeed) E.m("job.seed", job.seed);
   }
-  if (sequence.empty() && !(haveJob && !request.ligands.empty()))
+  if (sequence.empty() && !(annotated && !request.ligands.empty()))
     throw std::runtime_error("the native featuriser needs --job or --sequence (a batch dump is the JavaScript exporter's)");
 
   const std::vector<std::string> allChains = splitNonEmpty(sequence, ':');
@@ -878,7 +882,7 @@ inline Af3Export exportAf3(const Args& args) {
   }), o.modifications.end());
   // OpenFold's tokenizer atomizes both residues linked by a non-peptide/non-
   // phosphodiester bond before retaining only fully atomized token bonds.
-  o.atomizedTopologyBonds = familyBase(familyName) == "openbind0" && !topologyCovalentBonds.empty();
+  o.atomizedTopologyBonds = annotatedPolicy(familyBase(familyName)).atomizeLinks && !topologyCovalentBonds.empty();
   if (o.atomizedTopologyBonds) for (size_t i = 0; i < topologyCovalentBonds.size(); ++i) {
     if (!topologyCovalentBonds[i]) continue;
     const auto& bond = o.bonds[i];
@@ -968,13 +972,11 @@ inline Af3Export exportAf3(const Args& args) {
     o.hasUnpairedFrom = true; o.unpairedFrom = 0;
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
+  o.annotated = annotated;
   o.topologyCovalentBonds = topologyCovalentBonds;
   o.topologySingleBonds = topologySingleBonds;
-  o.annotatedPolymerBonds = familyBase(familyName) == "alphafold3" || familyBase(familyName) == "intellifold2";
+  o.annotatedPolymerBonds = annotatedPolicy(familyBase(familyName)).polymerLinks;
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
-  // IntelliFold v2.0.4 maps every supplied connection to token_bonds. Annotated
-  // input also carries implicit backbone edges, handled separately above.
-  if (familyBase(familyName) == "intellifold2" && topologyCovalentBonds.empty()) o.declaredPolymerBonds = 1;
   const auto numbering = readResidueNumbering(args);
   o.modelResidueNumbers = numbering.model;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;

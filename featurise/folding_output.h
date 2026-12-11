@@ -179,7 +179,8 @@ inline void aggregate(Json& summary, const Json& full, bool hasConfidence) {
   field(summary, "chain_plddt") = chainPlddt; field(summary, "chain_pae") = chainPae; field(summary, "chain_pair_pae") = pair;
 }
 
-inline bool optionalTerminalOxt(const Block& source, size_t row, const Json& job) {
+inline bool optionalTerminalOxt(const Block& source, size_t row, const Json& job,
+                                const rfd4p::cif::AtomSite& atoms, const std::vector<rfd4p::cif::Bond>& bonds) {
   const auto& sites = source.at("atom_site");
   const auto [chain, residue, atom] = endpoint(sites, "", row);
   const auto aa = aminoAcids().find(at(sites, "label_comp_id", row));
@@ -195,21 +196,22 @@ inline bool optionalTerminalOxt(const Block& source, size_t row, const Json& job
     const auto sequence = string(protein->get("sequence"), "sequence");
     const int last = (int)sequence.size();
     if (!last || sequence.back() != aa->second || numbered(job, "residueNumbering", chain, last) != residue) return false;
-    if (const auto* mods = protein->get("modifications")) for (const auto& mod : mods->a)
-      if (mod.get("ptmPosition")->n == last) return false;
+    if (const auto* mods = protein->get("modifications")) for (const auto& mod : mods->a) {
+      const auto* position = mod.get("ptmPosition");
+      if (!position) throw std::runtime_error("Modification lacks ptmPosition");
+      if (integer(*position, "ptmPosition", 1) == last) return false;
+    }
     if (const auto* pairs = job.get("bondedAtomPairs")) for (const auto& pair : pairs->a)
       for (int end = 0; end < 2; ++end) {
         const auto& a = pair.a.at(end).a; const auto& b = pair.a.at(1-end).a;
         if (a.at(0).s == chain && a.at(1).n == last && a.at(2).s == "OXT" &&
             (b.at(0).s != chain || b.at(1).n != last)) return false;
       }
-    auto atoms = rfd4p::cif::readAtomSite(source);
-    rfd4p::cif::deriveChemistry(atoms, source);
     const auto selected = std::find(atoms.selected.begin(), atoms.selected.end(), row);
     if (selected == atoms.selected.end()) return false;
     const int index = (int)(selected - atoms.selected.begin());
     int neighbors = 0;
-    for (const auto& bond : rfd4p::cif::buildBonds(atoms, source)) {
+    for (const auto& bond : bonds) {
       if (bond.u != index && bond.v != index) continue;
       const int other = bond.u == index ? bond.v : bond.u;
       if (bond.type != rfd4p::tables::BT_SINGLE || atoms.atomName[other] != "C" ||
@@ -228,6 +230,9 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
   for (const auto& [name, vals] : original) annotated |= designAnnotation(name);
   for (const auto& [name, category] : source) annotated |= designAnnotation(name);
   if (!annotated) return;
+  auto sourceAtoms = rfd4p::cif::readAtomSite(source);
+  rfd4p::cif::deriveChemistry(sourceAtoms, source);
+  const auto sourceBonds = structuralBonds(sourceAtoms, source);
   auto& sites = predicted.at("atom_site");
   const size_t oldCount = original.begin()->second.size();
   size_t newCount = sites.at("id").size();
@@ -241,7 +246,7 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
     auto found = destination.find(key);
     const auto carbon = destination.find({std::get<0>(key), std::get<1>(key), "C"});
     if (found != destination.end()) mapping[i] = (int)found->second;
-    else if (optionalTerminalOxt(source, i, job) && carbon != destination.end() &&
+    else if (optionalTerminalOxt(source, i, job, sourceAtoms, sourceBonds) && carbon != destination.end() &&
              at(sites, "label_comp_id", carbon->second) == at(original, "label_comp_id", i)) {
       // Preserve the annotation endpoint, not a fabricated atom prediction.
       for (const auto* name : {"B_iso_or_equiv", "occupancy"})
@@ -289,7 +294,7 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
   }
 }
 
-inline void finalize(const fs::path& source, const fs::path& output, const std::string& model) {
+inline void finalize(const fs::path& source, const fs::path& output, const std::string& model, const std::string& physicalityMode = "high_quality") {
   const auto job = json(read(source));
   auto predicted = cif(read(output));
   const fs::path stem = output.parent_path() / output.stem();
@@ -348,8 +353,7 @@ inline void finalize(const fs::path& source, const fs::path& output, const std::
       const auto found=emitted.find(key);
       coordinates.push_back(found==emitted.end()?bioemu2::physicality::Point{NAN,NAN,NAN}:found->second);
     }
-    const char* mode=std::getenv("BIOEMU2_PHYSICALITY");
-    physicality=bioemu2::physicality::check(*topology,coordinates,mode?mode:"high_quality");
+    physicality=bioemu2::physicality::check(*topology,coordinates,physicalityMode);
   }
   // Confidence and physicality describe predicted atoms only. An unresolved
   // canonical terminal OXT can still retain its authored annotation endpoint.

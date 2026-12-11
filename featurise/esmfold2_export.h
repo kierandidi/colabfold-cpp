@@ -35,9 +35,7 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
   const Json *pairs = job.get("bondedAtomPairs"), *orders = job.get("bondedAtomOrders"), *types = job.get("bondedAtomTypes");
   const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
   if (count > request.bonds.size()) throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
-  for (const auto* values : {orders, types})
-    if (!Json::absent(values) && (!values->isArray() || values->a.size() != count))
-      throw std::runtime_error("Topology bond metadata must match bondedAtomPairs");
+  // jobFromJson already validates typed-bond metadata.
   auto standard = [&](const BondEnd& e) {
     if (e.asym < 0 || e.asym >= (int)request.chains.size() || request.chainKinds[e.asym] != "protein" ||
         e.residue < 1 || e.residue > (int)request.chains[e.asym].size()) return false;

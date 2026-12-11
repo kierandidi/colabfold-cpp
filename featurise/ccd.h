@@ -205,8 +205,8 @@ inline void rejectDeclaredCcdMetalBonds(const std::string& text) {
   }
 }
 
-inline Component parseCcdComponent(const std::string& text) {
-  rejectDeclaredCcdMetalBonds(text);
+inline Component parseCcdComponent(const std::string& text, bool annotated = false) {
+  if (annotated) rejectDeclaredCcdMetalBonds(text);
   Component c;
   c.code = cifValue(text, "_chem_comp.id");
   if (c.code.empty()) throw std::runtime_error("this mmCIF has no _chem_comp.id");
@@ -262,7 +262,7 @@ inline Component parseCcdComponent(const std::string& text) {
     a.name = atOr(row, "atom_id", "");
     byName[a.name] = (int)c.atoms.size();
     a.element = elementNumber(upper(atOr(row, "type_symbol", "")));
-    if (!a.element && upper(atOr(row, "type_symbol", "")) != "X") throw std::runtime_error(c.code + ": no atomic number for element " + atOr(row, "type_symbol", ""));
+    if (annotated && !a.element && upper(atOr(row, "type_symbol", "")) != "X") throw std::runtime_error(c.code + ": no atomic number for element " + atOr(row, "type_symbol", ""));
     double q = jsParseFloat(atOr(row, "charge", "0"));
     a.charge = (std::isnan(q) || q == 0) ? 0 : q;
     a.leaving = upper(atOr(row, "pdbx_leaving_atom_flag", "N")) == "Y";

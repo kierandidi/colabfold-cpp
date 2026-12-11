@@ -35,6 +35,7 @@ class HelicoContactsTest(unittest.TestCase):
         out = prepared / "features"
         command = [str(BINARY), "af3-featurise", str(out), "--no-weights", "--wide-tokens",
                    "--family=helico", "--seed=7", f"--job={prepared / 'job.json'}", *flags]
+        command += json.loads((prepared / "featurise-flags.json").read_text())
         if ccd := os.environ.get("LOCALFOLD_TEST_CCD"):
             command.append(f"--ccd={ccd}")
         result = subprocess.run(command, capture_output=True, text=True)
