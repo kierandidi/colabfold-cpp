@@ -30,6 +30,7 @@
 #include "search.h"
 #include "templates.h"
 #include "helico_contacts.h"
+#include "annotated_policy.h"
 
 namespace lf {
 
@@ -79,8 +80,9 @@ inline ChainModification modifySpec(const std::string& spec, const std::string& 
 struct ComponentSource {
   std::map<std::string, Component> user;
   std::string file;                  // --ccd=<components.cif[.gz]>
+  bool annotated = false;
   bool rdkitBonds = false;           // boltz2: the dictionary's bonds typed by RDKit's aromaticity
-  explicit ComponentSource(const Args& args) : file(args.option("ccd")) {}
+  explicit ComponentSource(const Args& args) : file(args.option("ccd")), annotated(args.has("annotated-topology")) {}
   void addUserCcd(const std::string& text) {
     std::vector<size_t> starts;
     for (size_t at = 0; at < text.size(); at = text.find('\n', at), at = at == std::string::npos ? text.size() : at + 1)
@@ -88,15 +90,15 @@ struct ComponentSource {
     // text.split(/^(?=data_)/m): the piece before the first data_ is a block too, kept only if it starts with data_
     for (size_t i = 0; i < starts.size(); ++i) {
       std::string block = text.substr(starts[i], (i + 1 < starts.size() ? starts[i + 1] : text.size()) - starts[i]);
-      Component c = parseCcdComponent(block);
+      Component c = parseCcdComponent(block, annotated);
       user[upper(c.code)] = c;
     }
   }
   Component get(const std::string& code) const {
     auto it = user.find(upper(code));
     if (it != user.end()) return it->second;
-    if (const std::string* block = crosslinkerComponent(code)) return parseCcdComponent(*block);   // crosslinks.h
-    Component c = parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code));
+    if (const std::string* block = crosslinkerComponent(code)) return parseCcdComponent(*block, annotated);   // crosslinks.h
+    Component c = parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code), annotated);
     return rdkitBonds ? chem::rdkitAromatic(c) : c;
   }
 };
@@ -536,6 +538,8 @@ inline ResidueNumbering readResidueNumbering(const Args& args) {
   if (args.option("job").empty()) return {};
   Json document = parseJson(readFile(args.option("job")));
   const Json& job = document.isArray() ? document.a.at(0) : document;
+  if (job.get("_bondsAreTopology") && !args.has("annotated-topology"))
+    throw std::runtime_error("_bondsAreTopology is reserved for prepare-input; use its featurise-flags.json");
   return {residueNumbers(job, "modelResidueNumbering"), residueNumbers(job, "residueNumbering")};
 }
 
@@ -604,10 +608,13 @@ inline Af3Export exportAf3(const Args& args) {
   std::string sequence = upper(trimWs(args.option("sequence")));
   bool haveJob = !args.option("job").empty();
   Expanded request;
+  std::optional<HelicoContacts> helicoContacts;
+  std::vector<bool> topologyCovalentBonds, topologySingleBonds;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
   components.rdkitBonds = familyBase(familyName) == "boltz2";
   Alignment alignment;
+  bool annotated = args.has("annotated-topology");
   bool jobAlignment = false;
   bool trainingHits = false;                              // a training entry's UniProt hits: paired by species at any depths
   std::vector<std::string> chainUnpaired, chainPaired;   // a job's own alignments, one a polymer chain (chai-1's route)
@@ -623,10 +630,31 @@ inline Af3Export exportAf3(const Args& args) {
     {
       Json raw = parseJson(text);
       const Json* first = raw.isArray() ? (raw.a.empty() ? nullptr : &raw.a[0]) : &raw;
+      if (first) helicoContacts = helicoContactsFromJob(*first, familyName);
       const Json* ms = first ? first->get("modelSeeds") : nullptr;
       if (ms != nullptr && !ms->isNull()) {
         if (ms->isArray()) for (auto& v : ms->a) seeds.push_back(jsToNumber(&v));
         else seeds.push_back(jsToNumber(ms));
+      }
+      // The annotated-CIF bridge opts in explicitly; ordinary JSON retains its existing bond policy.
+      const Json* topology = first ? first->get("_bondsAreTopology") : nullptr;
+      if (topology != nullptr) {
+        if (topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
+        if (topology->b) {
+          annotated = components.annotated = true;
+          const Json* pairs = first->get("bondedAtomPairs");
+          const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
+          const Json* orders = first->get("bondedAtomOrders");
+          const Json* types = first->get("bondedAtomTypes");
+          // jobFromJson already validates typed-bond metadata.
+          topologyCovalentBonds.assign(count, false);
+          topologySingleBonds.assign(count, false);
+          for (size_t i = 0; i < count; ++i) {
+            topologyCovalentBonds[i] = Json::absent(types) || (types->a[i].isString() &&
+                (types->a[i].s == "covale" || types->a[i].s == "disulf"));
+            topologySingleBonds[i] = Json::absent(orders) || (orders->a[i].isString() && orders->a[i].s == "sing");
+          }
+        }
       }
     }
     for (double s : seeds) if (!jsIsInteger(s) || s < 0) throw std::runtime_error("modelSeeds: " + jsNumber(s) + " is not a seed");
@@ -640,6 +668,8 @@ inline Af3Export exportAf3(const Args& args) {
       for (size_t i = 0; i < seeds.size(); ++i) E.m("job.seeds." + std::to_string(i), seeds[i]);
     }
     request = expandEntities(job.entities);
+    if (topologyCovalentBonds.size() > request.bonds.size())
+      throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
     if (!job.userCcd.empty()) components.addUserCcd(job.userCcd);
     sequence = request.sequence;
     for (size_t i = 0; i < request.chains.size(); ++i)
@@ -699,8 +729,8 @@ inline Af3Export exportAf3(const Args& args) {
     }
     if (job.hasSeed) E.m("job.seed", job.seed);
   }
-  if (sequence.empty() && haveJob) throw std::runtime_error("the job has only ligands: it needs a protein, DNA or RNA chain");
-  if (sequence.empty()) throw std::runtime_error("the native featuriser needs --job or --sequence (a batch dump is the JavaScript exporter's)");
+  if (sequence.empty() && !(annotated && !request.ligands.empty()))
+    throw std::runtime_error("the native featuriser needs --job or --sequence (a batch dump is the JavaScript exporter's)");
 
   const std::vector<std::string> allChains = splitNonEmpty(sequence, ':');
   std::vector<std::string> allKinds = haveJob ? request.chainKinds : splitNonEmpty(args.option("kinds"), ',');
@@ -850,6 +880,32 @@ inline Af3Export exportAf3(const Args& args) {
         if (e->asym == m.chain && e->residue == m.position && (e->atom == "CB" || e->atom == "CG")) return false;
     return m.component.code == "UNK" && typed.at(m.chain).at(m.position - 1) == 'X' && !D.unknownMasked;   // (opendde_v2 masks an X)
   }), o.modifications.end());
+  // OpenFold's tokenizer atomizes both residues linked by a non-peptide/non-
+  // phosphodiester bond before retaining only fully atomized token bonds.
+  o.atomizedTopologyBonds = annotatedPolicy(familyBase(familyName)).atomizeLinks && !topologyCovalentBonds.empty();
+  if (o.atomizedTopologyBonds) for (size_t i = 0; i < topologyCovalentBonds.size(); ++i) {
+    if (!topologyCovalentBonds[i]) continue;
+    const auto& bond = o.bonds[i];
+    if (bond.from.asym == bond.to.asym && bond.from.residue == bond.to.residue) continue;
+    const std::set<std::string> peptide{"N", "C"}, nucleic{"P", "O3'", "O5'"};
+    if (peptide.count(bond.from.atom) && peptide.count(bond.to.atom)) {
+      // Annotated cyclic/reversed peptide links need atom tokens too. Sequence
+      // positions, not authored residue numbers, define ordinary C-to-N adjacency.
+      const BondEnd& carbon = bond.from.atom == "C" ? bond.from : bond.to;
+      const BondEnd& nitrogen = bond.from.atom == "N" ? bond.from : bond.to;
+      auto standardProtein = [&](const BondEnd& end) {
+        return end.asym >= 0 && end.asym < (int)allChains.size() && allKinds[end.asym] == "protein"
+          && end.residue >= 1 && end.residue <= (int)allChains[end.asym].size()
+          && !standardCode("protein", allChains[end.asym][end.residue - 1]).empty();
+      };
+      if (!topologySingleBonds[i] || bond.from.atom == bond.to.atom
+          || !standardProtein(carbon) || !standardProtein(nitrogen)
+          || (carbon.asym == nitrogen.asym && nitrogen.residue == carbon.residue + 1)) continue;
+    }
+    if (nucleic.count(bond.from.atom) && nucleic.count(bond.to.atom)) continue;
+    for (const auto* end : {&bond.from, &bond.to})
+      if (end->asym < (int)allChains.size()) o.atomize.push_back({end->asym, end->residue});
+  }
   // --atomize=<position>@<chain>,...: rf3's training atomises standard residues at random (train-rf3)
   for (auto& spec : splitNonEmpty(args.option("atomize"), ',')) {
     if (!D.atomizeLigandBonded) throw std::runtime_error("--atomize: " + familyName + " does not atomise a standard residue");
@@ -916,7 +972,13 @@ inline Af3Export exportAf3(const Args& args) {
     o.hasUnpairedFrom = true; o.unpairedFrom = 0;
   }
   o.symmetriseBonds = D.symmetriseBonds; o.centreRefConformers = D.centreRefConformers;
+  o.annotated = annotated;
+  o.topologyCovalentBonds = topologyCovalentBonds;
+  o.topologySingleBonds = topologySingleBonds;
+  o.annotatedPolymerBonds = annotatedPolicy(familyBase(familyName)).polymerLinks;
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
+  const auto numbering = readResidueNumbering(args);
+  o.modelResidueNumbers = numbering.model;
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;
@@ -1109,7 +1171,11 @@ inline Af3Export exportAf3(const Args& args) {
     std::fill(batch.deletionMean.begin(), batch.deletionMean.end(), 0.0f);
   }
   // helico's contact map (helico_contacts.h), which no other family reads: refused for them rather than dropped
-  if (!args.option("contacts").empty()) {
+  if (helicoContacts) {
+    if (!args.option("contacts").empty() || !args.option("contacts-top").empty())
+      throw std::runtime_error("helicoContacts and --contacts/--contacts-top cannot be combined");
+    out.said.push_back(helicoContactState(batch, *helicoContacts));
+  } else if (!args.option("contacts").empty()) {
     if (dialectRow(familyName).name != "helico")
       throw std::runtime_error("--contacts is Helico's contact map (--model=helico); " + familyName + " reads none");
     out.said.push_back(helicoContactState(batch, args.option("contacts"), readFile(args.option("contacts")), args.option("contacts-top")));
@@ -1121,7 +1187,6 @@ inline Af3Export exportAf3(const Args& args) {
   const std::string stated = dialectRow(familyName).value("msaDepth");
   const std::string depth = stated.empty() ? "1024" : stated;
   batch.numMsa = jsParseFloat(args.option("max-msa", depth));
-  const auto numbering = readResidueNumbering(args);
   const auto sequencePositions = batch.residueIndex;
   batch.residueIndex = numberedResidues(batch, numbering.model);
   addBatch(E, batch, !D.chaiTokenEmbedding);

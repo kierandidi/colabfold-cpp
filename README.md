@@ -1,12 +1,13 @@
 # colabfold-cpp
 
 The host C++ shared by the native ports, colabfold-cuda (NVIDIA) and colabfold-metal (Apple). Both carry this repository
-as a git subtree at `cpp/`, so there is one copy of it.
+as a git submodule at `cpp/`, pinned to a commit of this repository.
 
 - `featurise/` - the featurisers: a job JSON in, each port's input out, for AlphaFold 3 and the models built on it
   (Boltz-2, Chai-1, IntelliFold-2, Mol-1, OpenBind-0, OpenDDE, Protenix-2, RoseTTAFold3), AlphaFold 2, ESMFold2 and
   BioEmu2, plus the weight fetcher and the MMseqs2 search client. Each featuriser is held to its model's own genuine
-  featuriser, and byte for byte to LocalFold's JavaScript twin (shared/ in sokrypton/localfold).
+  featuriser, and byte for byte to LocalFold's JavaScript twin (`js/shared/` in sokrypton/localfold,
+  from its colabfold-js submodule).
 - `featurise/chem.h`, `canon_rank.h` - SMILES parsing, distance-geometry conformers and RDKit's canonical atom ranking,
   written without RDKit and gated against it.
 - `rfd4p/` - RFdiffusion-style design inputs; `af3/`, `bioemu2/` - host sources shared by the ports' builds.
@@ -37,11 +38,73 @@ confidence template retains full chain/component/atom identities and declared
 bonds for mmCIF output, without PDB's chain-ID or component-name truncation.
 
 
+
+## JSON and annotated-CIF files
+
+The common featurizer also handles LocalFold's path-based input and output
+boundary, without Python or JAX dependencies:
+
+```sh
+featurise prepare-input --input=input.cif --out=prepared --family=alphafold3 --ccd=components.cif
+featurise af3-featurise features --job=prepared/job.json --no-weights --family=af3 --ccd=components.cif --annotated-topology
+# After native inference writes prediction_model.cif and its confidence files:
+featurise finalize-output --input=prepared/job.json --out=prediction_model.cif --family=alphafold3
+```
+
+This example uses a structural CIF. Forward every string in the generated
+`prepared/featurise-flags.json` as a separate featurizer argument: for this AF3
+example it contains `--annotated-topology`, required by the private prepared job.
+Ordinary JSON and JSON-mode CIFs do not emit that flag; AF2 preparation also emits
+MSA file arguments.
+
+The wheel's `cf-fetch` accepts the same `prepare-input` and `finalize-output`
+commands. Preparation resolves file-backed MSAs, template CIFs and user CCDs
+relative to the source file. Structural CIFs use the existing RFD4 CIF reader
+and emit a private prepared job with authored topology. Optional `bondedAtomTypes`
+and `bondedAtomOrders` keys are ColabFold JSON extensions supported by the shared
+native reader; unmodified DeepMind AlphaFold 3 rejects these keys. Ordinary
+untyped JSON does not gain them during preparation. JSON-mode CIFs carry
+a complete JSON request in `_folding_input` (version 1); structural controls
+supply MSAs, templates and supported constraints through that same category.
+Coordinate annotations become sparse protein templates. AF2 permits one
+combined template per chain; ESMFold2 and BioEmu2 refuse coordinate templates.
+
+Null search requests and template-hit search files require a separate search
+pipeline and are refused here. All native entrypoints reject typed coordination
+rather than reinterpreting it as covalent. Bond orders remain publication
+metadata under each model's existing feature policy. Custom CCD stereo must
+agree with complete, representable reference geometry. Publication retains
+emitted atoms/coordinates/edges and validates their identities before writing.
+
+`--prepared=/path/to/prepared_input.cif` selects the published structural
+reference path. File-backed controls are resolved before publication. For BioEmu2,
+pass the bare flag `--physicality` to `bioemu2-featurise` to include expected
+topology in the confidence template. Pass `--physicality=high_quality` to
+`finalize-output` to write the vendor physicality report without changing
+coordinates. The finalizer accepts the same four presets as LocalFold's checker: `no_filter`,
+`no_violations`, `high_quality` and `high_quality_per_residue`.
+
+CPU boundary regressions (no weights or GPU):
+
+```sh
+LOCALFOLD_TEST_NATIVE=/absolute/path/to/featurise python3 featurise/folding_input_test.py
+c++ -std=c++17 -O2 -ffp-contract=off featurise/bioemu2_physicality_test.cpp -o /tmp/bioemu2_physicality_test
+node --js-float16array featurise/bioemu2_physicality_test.mjs /path/to/localfold/js /tmp/bioemu2_physicality_test
+```
+
+The Node command is a differential test against LocalFold's unchanged reference.
+Node 22 needs `--js-float16array`; Node 26 and newer need no such flag. The native
+production path does not require Node.
+
+
 ## Working on it from a port
 
-Edit `cpp/` in either port as usual, then send the change here and bring it into the other port:
+Initialize the port's submodules with `git submodule update --init --recursive`.
+Create a branch inside `cpp/`, edit and commit the shared C++ there, and open a
+pull request in colabfold-cpp. Merge that pull request upstream first. Then, in
+each port, fetch and check out the merged colabfold-cpp main commit inside `cpp/`,
+stage the updated gitlink with `git add cpp`, and submit that port's pin update
+through its own pull request.
 
-    git subtree push --prefix=cpp https://github.com/sokrypton/colabfold-cpp.git main   # from the port you edited
-    git subtree pull --prefix=cpp https://github.com/sokrypton/colabfold-cpp.git main --squash   # in the other
-
-Each port's `dev/check_cpp.sh` fails when its `cpp/` differs from this repository's main.
+Each port's `dev/check_cpp.sh` verifies that the gitlink, checked-out `cpp/` and
+upstream colabfold-cpp main agree and that the shared checkout is clean.

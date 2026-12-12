@@ -24,6 +24,41 @@ namespace lf {
 
 struct Esmfold2Export { Entries entries; std::string pdb, components; std::vector<std::string> said; };
 
+// Structural topology includes implicit peptide links. Only known single C-N
+// links between adjacent standard residues are implicit; public JSON bonds are
+// added covalent restraints. JSON endpoints always use sequence positions.
+inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, const Json& raw) {
+  const Json& job = raw.isArray() ? raw.a.at(0) : raw;
+  const Json* topology = job.get("_bondsAreTopology");
+  if (topology && topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
+  const bool isTopology = topology && topology->b;
+  const Json *pairs = job.get("bondedAtomPairs"), *orders = job.get("bondedAtomOrders"), *types = job.get("bondedAtomTypes");
+  const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
+  if (count > request.bonds.size()) throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
+  // jobFromJson already validates typed-bond metadata.
+  auto standard = [&](const BondEnd& e) {
+    if (e.asym < 0 || e.asym >= (int)request.chains.size() || request.chainKinds[e.asym] != "protein" ||
+        e.residue < 1 || e.residue > (int)request.chains[e.asym].size()) return false;
+    for (const auto& m : request.modifications) if (m.chain == e.asym && m.position == e.residue) return false;
+    return std::string("ACDEFGHIKLMNPQRSTVWY").find(request.chains[e.asym][e.residue - 1]) != std::string::npos;
+  };
+  std::vector<DeclaredBond> retained;
+  for (size_t i = 0; i < request.bonds.size(); ++i) {
+    const auto& bond = request.bonds[i];
+    if (i < count) {
+      const std::string kind = Json::absent(types) ? "covale" : jsString(&types->a[i]);
+      if (kind != "covale" && kind != "disulf") throw std::runtime_error("ESMFold2 native export does not support coordination bonds");
+      const bool single = !Json::absent(orders) && jsString(&orders->a[i]) == "sing" && kind == "covale";
+      const auto &a = bond.from.residue < bond.to.residue ? bond.from : bond.to,
+                 &b = bond.from.residue < bond.to.residue ? bond.to : bond.from;
+      if (isTopology && single && standard(a) && standard(b) && a.asym == b.asym && b.residue == a.residue + 1 &&
+          a.hasAtom && b.hasAtom && a.atom == "C" && b.atom == "N") continue;
+    }
+    retained.push_back(bond);
+  }
+  return retained;
+}
+
 // Match the native loader's findBlob and ef2.cu checkpoint walk selection.
 // The selected checkpoint identifier, including a symlink's resolved target,
 // determines the width; neither the directory name nor a raw cache is needed.
@@ -68,10 +103,12 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   std::string kinds = args.option("kinds");
   ComponentSource components(args);
   Expanded request;
+  std::vector<DeclaredBond> declaredBonds;
   bool haveJob = false;
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
-    Job job = jobFromJson(readFile(args.option("job")));
+    const std::string text = readFile(args.option("job"));
+    Job job = jobFromJson(text);
     for (auto& note : job.notes) out.said.push_back("job: " + note);
     // the page's rule (web/app.js): a job's own alignments are AlphaFold 3's - refused, where they had been dropped in
     // silence (the fold run from each chain's own row); --a3m names an alignment instead
@@ -81,6 +118,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     checkConstraints(request.constraints, "esmfold2", "ESMFold2");
     for (auto& t : request.templates)
       if (t.second.kind == "upload") throw std::runtime_error("ESMFold2 takes no template; this job has one");
+    declaredBonds = esmfold2DeclaredBonds(request, parseJson(text));
     haveJob = true;
     sequence = request.sequence;
     kinds.clear();
@@ -113,7 +151,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
   if (!kinds.empty()) o.chainKinds = splitOn(kinds, ',');
-  if (haveJob) o.bonds = request.bonds;
+  if (haveJob) o.bonds = declaredBonds;
   // featuriseForEsmfold2: AF3's featuriser with no terminal atoms, symmetric bonds and an atomised residue bonded in
   o.terminalAtoms = 1;
   o.symmetriseBonds = true;
