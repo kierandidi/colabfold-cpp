@@ -77,7 +77,8 @@ All native entrypoints reject typed coordination
 rather than reinterpreting it as covalent. Bond orders remain publication
 metadata under each model's existing feature policy. Custom CCD stereo must
 agree with complete, representable reference geometry. Publication retains
-emitted atoms/coordinates/edges and validates their identities before writing.
+emitted atoms and coordinates, omits implicit backbone links, classifies
+disulfides, and validates atom and bond identities before writing.
 
 `--prepared=/path/to/prepared_input.cif` selects the published structural
 reference path. File-backed controls are resolved before publication. For BioEmu2,
@@ -91,6 +92,8 @@ CPU boundary regressions (no weights or GPU):
 
 ```sh
 LOCALFOLD_TEST_NATIVE=/absolute/path/to/featurise python3 featurise/folding_input_test.py
+c++ -std=c++17 -O2 -ffp-contract=off featurise/folding_output_test.cpp -o /tmp/folding_output_test -lz
+/tmp/folding_output_test
 c++ -std=c++17 -O2 -ffp-contract=off featurise/bioemu2_physicality_test.cpp -o /tmp/bioemu2_physicality_test
 node --js-float16array featurise/bioemu2_physicality_test.mjs /path/to/localfold/js /tmp/bioemu2_physicality_test
 ```
