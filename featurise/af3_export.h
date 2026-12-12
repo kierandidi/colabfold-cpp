@@ -982,7 +982,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;
-  if (D.ccdIdealConformers) o.ccdIdeal = [&components](const std::string& code) { return components.get(code); };
+  o.ccdIdealConformers = D.ccdIdealConformers;
   o.declaredBondLeavingAtoms = D.declaredBondLeavingAtoms; o.keepLigandLeavingAtoms = D.keepLigandLeavingAtoms;
   o.dnaGapMsa = D.dnaGapMsa; o.modifiedLeavingAtEnds = D.modifiedLeavingAtEnds;
   o.modifiedNucleotideKeepsOp3 = D.modifiedNucleotideKeepsOp3; o.modifiedProteinLetter = D.modifiedProteinLetter;
