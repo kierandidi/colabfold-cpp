@@ -16,11 +16,14 @@
 // Residues are numbered 1.. within their chain. A residue the model atomises (a modified one) takes its first token.
 #pragma once
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <map>
 #include <optional>
 #include <set>
+#include <fstream>
+#include <unistd.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -236,6 +239,69 @@ inline std::string helicoContactState(Batch& b, const HelicoContacts& contacts) 
   for (size_t i = 0; i < b.chains.size(); ++i)
     if (contacts.sequencePositions[i].size() != b.chains[i].size()) throw std::runtime_error("helicoContacts polymer length changed during featurisation");
   return helicoContactPairs(b, contacts.pairs, contacts.pairs.size(), "helicoContacts", &contacts.sequencePositions);
+}
+
+// --contacts=mfold: the map PREDICTED from the sequence by cf-mfold (MarinFold's pairwise readout, colabfold-cuda's
+// mfold/), run here as a child process before the batch is read - so `cf-af3 --model=helico --contacts=mfold` folds a
+// sequence with no contact file at all. It is a child and not linked in because cf-mfold and cf-af3 each hold their
+// weights in their port's one global store, which has no unload: MarinFold's 3 GB would sit beside the fold's.
+//   --mfold=<binary>          default: cf-mfold beside this executable, or two directories up (cpp/featurise/ ->
+//                             the repository root), else on the PATH
+//   --mfold-weights=<dir>     default: cf-mfold's own (weights/mfold/ beside it)
+//   --mfold-ensemble=K        realisations averaged (default 8: past K = 8 the curve is flat - colabfold-cuda's README)
+// The seed is the fold's, so a job reproduces. One protein chain only: MarinFold predicts a single chain's contacts.
+// Returns the contacts.json text; `said` gets a line saying where it came from.
+inline std::string shellQuote(const std::string& s) {
+  std::string q = "'";
+  for (char c : s) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
+  return q + "'";
+}
+inline std::string mfoldBinary(const std::string& given) {
+  if (!given.empty()) return given;
+  char self[4096];
+  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+  if (n > 0) {
+    std::string dir(self, (size_t)n);
+    dir = dir.substr(0, dir.rfind('/'));
+    for (const std::string& c : {dir + "/cf-mfold", dir + "/../../cf-mfold"})
+      if (access(c.c_str(), X_OK) == 0) return c;
+  }
+  return "cf-mfold";      // (the PATH)
+}
+inline std::string predictedContacts(const Batch& b, const std::string& binaryArg, const std::string& weights,
+                                     const std::string& ensembleArg, uint64_t seed, std::string& said) {
+  if (b.chains.size() != 1)
+    throw std::runtime_error("--contacts=mfold predicts one protein chain's contacts, and this input has " +
+                             std::to_string(b.chains.size()) + " chains: give a --contacts file");
+  if (!b.chainKinds.empty() && b.chainKinds[0] != "protein")
+    throw std::runtime_error("--contacts=mfold predicts a protein chain's contacts, and this chain is " + b.chainKinds[0]);
+  int ensemble = 8;
+  if (!ensembleArg.empty()) {
+    char* end = nullptr;
+    long v = std::strtol(ensembleArg.c_str(), &end, 10);
+    if (*end || v < 1) throw std::runtime_error("--mfold-ensemble=" + ensembleArg + ": want a count of realisations");
+    ensemble = (int)v;
+  }
+  char dirT[] = "/tmp/cf-mfold-XXXXXX";
+  if (!mkdtemp(dirT)) throw std::runtime_error("--contacts=mfold: cannot make a temporary directory");
+  const std::string dir = dirT, binary = mfoldBinary(binaryArg);
+  std::string cmd = shellQuote(binary) + " --seq=" + shellQuote(b.chains[0]) + " --ensemble=" + std::to_string(ensemble) +
+                    " --seed=" + std::to_string(seed) + " --out=" + shellQuote(dir) +
+                    (weights.empty() ? "" : " --weights=" + shellQuote(weights)) + " 2>&1";
+  FILE* p = popen(cmd.c_str(), "r");
+  if (!p) throw std::runtime_error("--contacts=mfold: cannot run " + binary);
+  std::string log; char line[1024];
+  while (fgets(line, sizeof line, p)) { log += line; fprintf(stderr, "mfold: %s", line); }
+  const int status = pclose(p);
+  std::ifstream in(dir + "/contacts.json");
+  std::stringstream text; text << in.rdbuf();
+  std::remove((dir + "/contacts.json").c_str()); std::remove((dir + "/score.npy").c_str()); rmdir(dir.c_str());
+  if (status != 0 || text.str().empty())
+    throw std::runtime_error("--contacts=mfold: " + binary + " failed" + (log.empty() ? std::string() : ": " + log.substr(0, 400)) +
+                             " (build it with `bash build.sh mfold`, export its weights with dev/tools/export_mfold.py,"
+                             " and name them with --mfold-weights=<dir> if they are not beside it)");
+  said = "contacts: predicted by cf-mfold (" + std::to_string(ensemble) + " realisations, seed " + std::to_string(seed) + ")";
+  return text.str();
 }
 
 }  // namespace lf
