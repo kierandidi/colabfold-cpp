@@ -476,6 +476,28 @@ inline std::string ptmCode(const Json* type, const std::string& where,
 // before the page's reader sees the job - up to four a chain, chain i's k-th in slot k - and builds them itself
 struct JobTemplate { std::string text; int chain = 0; std::string label; bool hasMapping = false, coordinateTarget = false; std::vector<std::pair<int, int>> mapping; };
 
+// Typed bonds must not silently become ordinary covalent edges in any native
+// entrypoint. Orders are publication metadata; model features retain their
+// existing per-family bond encoding.
+inline void validateTypedBonds(const Json& job) {
+  const auto* pairs = job.get("bondedAtomPairs");
+  if (!Json::absent(pairs) && !pairs->isArray()) refuse("bondedAtomPairs must be a list");
+  const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
+  for (const auto* key : {"bondedAtomTypes", "bondedAtomOrders"}) {
+    const auto* values = job.get(key);
+    if (Json::absent(values)) continue;
+    if (!values->isArray() || values->a.size() != count)
+      refuse(std::string(key) + " must match bondedAtomPairs");
+    for (const auto& value : values->a) {
+      if (std::string(key) == "bondedAtomTypes") {
+        if (!value.isString() || value.s != "covale")
+          refuse("Native folding does not yet encode coordination bonds; expected covale");
+      } else if (!value.isString() || !std::set<std::string>{"?", "sing", "doub", "trip", "arom"}.count(value.s))
+        refuse("Unsupported bondedAtomOrders value");
+    }
+  }
+}
+
 // (maxTemplates: a chain's templates read, the four a fold reads - more only for a training entry, --template-slots)
 inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTemplate>>* lifted = nullptr, size_t maxTemplates = 4) {
   Json parsed;
@@ -501,6 +523,9 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
               throw std::runtime_error("template " + std::to_string(k) + " of chain " + std::to_string(polymerCopy) + ": give the mmCIF inline");
             const Json* q = t.get("queryIndices");
             const Json* ti = t.get("templateIndices");
+            // AlphaFold < 3.0.4's empty map, templateIndices: null, reads as [] (alphafold3 2546145)
+            static const Json emptyIndices = [] { Json j; j.kind = Json::Array; return j; }();
+            if (ti != nullptr && ti->kind == Json::Null && q != nullptr && q->isArray() && q->a.empty()) ti = &emptyIndices;
             if ((q == nullptr) != (ti == nullptr) || (q && (!q->isArray() || !ti->isArray() || q->a.size() != ti->a.size())))
               throw std::runtime_error("template " + std::to_string(k) + " of chain " + std::to_string(polymerCopy)
                                        + ": queryIndices and templateIndices are two lists of one length");
@@ -530,6 +555,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   if (jobs.size() > 1) out.notes.push_back(std::to_string(jobs.size()) + " jobs in the file; loaded the first");
   static const Json emptyObject = [] { Json j; j.kind = Json::Object; return j; }();
   const Json& job = jobs[0]->isObject() ? *jobs[0] : emptyObject;
+  validateTypedBonds(job);
   if (!Json::absent(job.get("userCCDPath")))
     refuse("userCCDPath points at a file beside the JSON, which this reader cannot open - inline it as userCCD");
   if (!Json::absent(job.get("userCCD")) && !job.get("userCCD")->isString()) refuse("userCCD is mmCIF text");
@@ -704,6 +730,10 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
           checkKeys(tm, {"mmcif", "mmcifPath", "queryIndices", "templateIndices"}, where + " template");
           EntityTemplate et{"upload"};
           const Json *q = tm.get("queryIndices"), *ti = tm.get("templateIndices");
+          // AlphaFold < 3.0.4 wrote an empty map as templateIndices: null, which AlphaFold 3 reads as []
+          // (google-deepmind/alphafold3 2546145) - paired with an empty queryIndices and nothing else
+          static const Json emptyList = [] { Json j; j.kind = Json::Array; return j; }();
+          if (ti != nullptr && ti->kind == Json::Null && q != nullptr && q->isArray() && q->a.empty()) ti = &emptyList;
           if (!Json::absent(q) || !Json::absent(ti)) {
             if (!q || !ti || !q->isArray() || !ti->isArray() || q->a.size() != ti->a.size())
               refuse(where + ": queryIndices and templateIndices are two lists of one length");
@@ -723,6 +753,21 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
     e.type = type->second.first;
     e.value = upper(trimWs(sequence->s));
     out.entities.push_back(e);
+  }
+  // checkChainIds: a chain id is upper-case ASCII letters and names one chain - AlphaFold 3's rule
+  // (re.fullmatch(r'[A-Z]+', id), no duplicate; google-deepmind/alphafold3 f43dfb8). Read leniently, a
+  // duplicate resolved a bondedAtomPairs end to whichever chain carried it last. File order, so the first
+  // offender is the one named; web/job-json.js says the same sentences.
+  {
+    std::vector<std::string> seen;
+    for (auto& e : out.entities)
+      for (auto& id : e.ids) {
+        bool letters = !id.empty() && std::all_of(id.begin(), id.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+        if (!letters) refuse("chain id \"" + id + "\" is not upper-case letters A-Z, which AlphaFold 3 requires");
+        if (std::find(seen.begin(), seen.end(), id) != seen.end())
+          refuse("chain id \"" + id + "\" names two chains, and AlphaFold 3 refuses a duplicate id");
+        seen.push_back(id);
+      }
   }
   // ligands after polymers, the order the featuriser builds chains in (Array.prototype.sort is stable)
   std::stable_sort(out.entities.begin(), out.entities.end(), [](const Entity& a, const Entity& b) {
@@ -781,8 +826,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   for (auto& b : bonds) if (!ligandAsyms.count(b.fromAsym) && !ligandAsyms.count(b.toAsym)) ++polymerPolymer;
   if (polymerPolymer > 0)
     out.notes.push_back(std::to_string(polymerPolymer) + " of " + std::to_string(bonds.size())
-                        + " bonded pairs join two polymer residues: Boltz-2 and ESMFold2 read them, Protenix and OpenDDE where the residues"
-                          " are not adjacent, and the other models do not (as their own featurisers)");
+                        + " bonded pairs join two polymer residues: their token-bond features follow the selected model's policy");
   if (const Json* seeds = job.get("modelSeeds"); seeds != nullptr) {
     std::vector<const Json*> list;
     if (seeds->isArray()) for (auto& s : seeds->a) list.push_back(&s);

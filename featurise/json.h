@@ -40,7 +40,7 @@ struct Json {
 
 class JsonReader {
  public:
-  explicit JsonReader(const std::string& text) : t(text) {}
+  explicit JsonReader(const std::string& text, bool rejectDuplicates = false) : t(text), strictKeys(rejectDuplicates) {}
   Json parse() {
     Json v = value();
     space();
@@ -50,6 +50,7 @@ class JsonReader {
 
  private:
   const std::string& t;
+  bool strictKeys;
   size_t i = 0;
   [[noreturn]] void fail(const std::string& what) {
     throw std::runtime_error(what + " at position " + std::to_string(i));
@@ -85,7 +86,10 @@ class JsonReader {
       // a repeated key keeps its FIRST position and its LAST value, as JSON.parse does
       bool replaced = false;
       for (auto& [k, existing] : v.o)
-        if (k == key) { existing = std::move(item); replaced = true; break; }
+        if (k == key) {
+          if (strictKeys) fail("Duplicate JSON key: " + key);
+          existing = std::move(item); replaced = true; break;
+        }
       if (!replaced) v.o.emplace_back(std::move(key), std::move(item));
       space();
       if (i < t.size() && t[i] == ',') { ++i; continue; }

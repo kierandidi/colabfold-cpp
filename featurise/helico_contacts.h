@@ -18,6 +18,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <map>
+#include <optional>
+#include <set>
 #include <fstream>
 #include <unistd.h>
 #include <sstream>
@@ -32,6 +36,89 @@ namespace lf {
 constexpr int HELICO_MIN_SEPARATION = 6;   // helico.contacts.MIN_SEQ_SEPARATION
 
 struct ContactPair { int chainA, resA, chainB, resB, state; };
+
+// The annotated boundary names real chain IDs, independently of the raw file's
+// A/B polymer ordinals. Source sequence positions survive crops and renumbering;
+// they are neither author labels nor the model's topology-aware residue numbers.
+struct HelicoContacts {
+  std::vector<ContactPair> pairs;
+  std::vector<std::vector<int>> sequencePositions;
+};
+
+inline std::optional<HelicoContacts> helicoContactsFromJob(const Json& job, const std::string& family) {
+  const Json* control = job.get("helicoContacts");
+  if (!control) return std::nullopt;     // absent != an explicitly empty map
+  if (family != "helico") throw std::runtime_error("helicoContacts is only supported by helico");
+  auto keys = [](const Json& value, const std::set<std::string>& allowed) {
+    if (!value.isObject()) throw std::runtime_error("helicoContacts requires objects");
+    for (const auto& [key, item] : value.o)
+      if (!allowed.count(key)) throw std::runtime_error("helicoContacts: unsupported field " + key);
+  };
+  auto positive = [](const Json& value) {
+    if (!value.isNumber() || !std::isfinite(value.n) || value.n != std::floor(value.n) ||
+        value.n < 1 || value.n > std::numeric_limits<int>::max())
+      throw std::runtime_error("helicoContacts positions must be positive integers");
+    return (int)value.n;
+  };
+  keys(*control, {"pairs", "sequencePositions"});
+  const Json* pairs = control->get("pairs"), *positions = control->get("sequencePositions");
+  if (!pairs || !pairs->isArray()) throw std::runtime_error("helicoContacts.pairs must be a list");
+  if (positions && !positions->isObject()) throw std::runtime_error("helicoContacts.sequencePositions must map chain IDs to positions");
+  const Json* sequences = job.get("sequences");
+  if (!sequences || !sequences->isArray()) throw std::runtime_error("helicoContacts requires explicit job sequences");
+  HelicoContacts out;
+  std::map<std::string, int> chains;
+  for (const auto& entry : sequences->a) {
+    if (!entry.isObject() || entry.o.size() != 1) throw std::runtime_error("helicoContacts requires one chain kind per entry");
+    const auto& [kind, body] = entry.o.front();
+    if (kind == "ligand") continue;
+    if (kind != "protein" && kind != "rna" && kind != "dna") throw std::runtime_error("helicoContacts requires a supported polymer kind");
+    const auto* ids = body.get("id"), *sequence = body.get("sequence");
+    if (!ids || !sequence || !sequence->isString()) throw std::runtime_error("helicoContacts requires explicit polymer IDs and sequences");
+    const auto copies = ids->isArray() ? ids->a : std::vector<Json>{*ids};
+    for (const auto& id : copies) {
+      if (!id.isString() || id.s.empty() || !chains.emplace(id.s, (int)chains.size()).second)
+        throw std::runtime_error("helicoContacts requires unique polymer chain IDs");
+      std::vector<int> source;
+      const auto* values = positions ? positions->get(id.s) : nullptr;
+      if (values) {
+        if (!values->isArray() || values->a.size() != sequence->s.size())
+          throw std::runtime_error("helicoContacts.sequencePositions length differs from chain " + id.s);
+        for (const auto& value : values->a) {
+          int n = positive(value);
+          if (!source.empty() && n <= source.back()) throw std::runtime_error("helicoContacts.sequencePositions must be strictly increasing");
+          source.push_back(n);
+        }
+      } else for (size_t i = 0; i < sequence->s.size(); ++i) source.push_back((int)i + 1);
+      out.sequencePositions.push_back(std::move(source));
+    }
+  }
+  if (positions) for (const auto& [id, values] : positions->o)
+    if (!chains.count(id)) throw std::runtime_error("helicoContacts.sequencePositions names absent polymer chain " + id);
+  auto endpoint = [&](const Json* value) {
+    if (!value || !value->isArray() || value->a.size() != 2 || !value->a[0].isString())
+      throw std::runtime_error("helicoContacts endpoints must be [chain, position]");
+    auto found = chains.find(value->a[0].s);
+    if (found == chains.end()) throw std::runtime_error("helicoContacts endpoint names absent polymer chain " + value->a[0].s);
+    int chain = found->second, residue = positive(value->a[1]);
+    if ((size_t)residue > out.sequencePositions[chain].size()) throw std::runtime_error("helicoContacts endpoint is outside its chain");
+    return std::make_pair(chain, residue);
+  };
+  std::map<std::pair<std::pair<int, int>, std::pair<int, int>>, int> seen;
+  for (const auto& pair : pairs->a) {
+    keys(pair, {"residue1", "residue2", "state"});
+    auto a = endpoint(pair.get("residue1")), b = endpoint(pair.get("residue2"));
+    const auto* state = pair.get("state");
+    if (!state || !state->isString() || (state->s != "present" && state->s != "absent"))
+      throw std::runtime_error("helicoContacts state must be present or absent");
+    int value = state->s == "present" ? 2 : 1;
+    auto key = std::make_pair(std::min(a, b), std::max(a, b));
+    auto [previous, added] = seen.emplace(key, value);
+    if (!added && previous->second != value) throw std::runtime_error("helicoContacts has contradictory states for a residue pair");
+    if (added) out.pairs.push_back({a.first, a.second, b.first, b.second, value});
+  }
+  return out;
+}
 
 inline std::vector<ContactPair> readContactFile(const std::string& path, const std::string& text) {
   std::vector<ContactPair> out;
@@ -91,8 +178,8 @@ inline std::vector<ContactPair> readContactFile(const std::string& path, const s
 }
 
 // the batch's contactState (tokens x tokens, as floats) and a one-line account of what was kept
-inline std::string helicoContactState(Batch& b, const std::string& path, const std::string& text, const std::string& topArg) {
-  std::vector<ContactPair> pairs = readContactFile(path, text);
+inline std::string helicoContactPairs(Batch& b, const std::vector<ContactPair>& pairs, size_t top,
+                                     const std::string& path, const std::vector<std::vector<int>>* positions = nullptr) {
   // each polymer chain's first global residue (residueOfToken counts polymer residues in chain order)
   std::vector<int> start;
   int residues = 0;
@@ -101,15 +188,6 @@ inline std::string helicoContactState(Batch& b, const std::string& path, const s
   for (int t = 0; t < b.tokens; ++t) {
     int r = b.residueOfToken[t];
     if (r >= 0 && r < residues && tokenOf[r] < 0) tokenOf[r] = t;
-  }
-  size_t top = pairs.size();
-  if (!topArg.empty()) {
-    char* end = nullptr;
-    long v = std::strtol(topArg.c_str(), &end, 10);
-    if (*end || v < 0) throw std::runtime_error("--contacts-top=" + topArg + ": want a count of pairs");
-    top = std::min(top, (size_t)v);
-  } else if (!text.empty() && text[text.find_first_not_of(" \t\r\n")] == '{') {
-    top = std::min(top, (size_t)residues);   // a ranked list: its top L
   }
   const size_t T = (size_t)b.tokens;
   b.contactState.assign(T * T, 0.f);
@@ -121,8 +199,12 @@ inline std::string helicoContactState(Batch& b, const std::string& path, const s
       return tokenOf[start[chain] + res - 1];
     };
     int ti = token(p.chainA, p.resA), tj = token(p.chainB, p.resB);
-    if (ti < 0 || tj < 0) { ++outside; continue; }
-    if (p.chainA == p.chainB && std::abs(p.resA - p.resB) < HELICO_MIN_SEPARATION) { ++close; continue; }
+    if (ti < 0 || tj < 0) {
+      if (positions) throw std::runtime_error("helicoContacts endpoint has no consumed token");
+      ++outside; continue;
+    }
+    auto position = [&](int chain, int residue) { return positions ? positions->at(chain).at(residue - 1) : residue; };
+    if (p.chainA == p.chainB && std::abs(position(p.chainA, p.resA) - position(p.chainB, p.resB)) < HELICO_MIN_SEPARATION) { ++close; continue; }
     b.contactState[(size_t)ti * T + tj] = (float)p.state;
     b.contactState[(size_t)tj * T + ti] = (float)p.state;
     ++kept;
@@ -134,6 +216,29 @@ inline std::string helicoContactState(Batch& b, const std::string& path, const s
   if (close) said << "; " << close << " closer than " << HELICO_MIN_SEPARATION << " in sequence dropped";
   said << "), every other pair unknown";
   return said.str();
+}
+
+inline std::string helicoContactState(Batch& b, const std::string& path, const std::string& text, const std::string& topArg) {
+  auto pairs = readContactFile(path, text);
+  size_t top = pairs.size();
+  if (!topArg.empty()) {
+    char* end = nullptr;
+    long v = std::strtol(topArg.c_str(), &end, 10);
+    if (*end || v < 0) throw std::runtime_error("--contacts-top=" + topArg + ": want a count of pairs");
+    top = std::min(top, (size_t)v);
+  } else if (!text.empty() && text[text.find_first_not_of(" \t\r\n")] == '{') {
+    size_t residues = 0;
+    for (const auto& chain : b.chains) residues += chain.size();
+    top = std::min(top, residues);   // unchanged raw ranked-list top L policy
+  }
+  return helicoContactPairs(b, pairs, top, path);
+}
+
+inline std::string helicoContactState(Batch& b, const HelicoContacts& contacts) {
+  if (contacts.sequencePositions.size() != b.chains.size()) throw std::runtime_error("helicoContacts polymer order changed during featurisation");
+  for (size_t i = 0; i < b.chains.size(); ++i)
+    if (contacts.sequencePositions[i].size() != b.chains[i].size()) throw std::runtime_error("helicoContacts polymer length changed during featurisation");
+  return helicoContactPairs(b, contacts.pairs, contacts.pairs.size(), "helicoContacts", &contacts.sequencePositions);
 }
 
 // --contacts=mfold: the map PREDICTED from the sequence by cf-mfold (MarinFold's pairwise readout, colabfold-cuda's

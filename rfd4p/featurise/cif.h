@@ -42,7 +42,7 @@ struct Token {
  *     `'a b'` is another - this is why a naive split on quotes mangles nucleic atom names;
  *   - `#` starts a comment, but only outside a quoted value.
  */
-inline vector<Token> tokenize(const string& text) {
+inline vector<Token> tokenize(const string& text, bool strict = false) {
   vector<Token> out;
   const size_t n = text.size();
   size_t i = 0;
@@ -65,7 +65,10 @@ inline vector<Token> tokenize(const string& text) {
         }
         ++end;
       }
-      if (!closed) break;
+      if (!closed) {
+        if (strict) throw std::runtime_error("Unterminated CIF multiline value");
+        break;
+      }
       continue;
     }
     const char ch = text[i];
@@ -86,6 +89,7 @@ inline vector<Token> tokenize(const string& text) {
         }
         ++j;
       }
+      if (strict && j == n) throw std::runtime_error("Unterminated CIF quoted value");
       out.push_back({text.substr(i + 1, j - i - 1), true});
       i = j + 1;
       continue;

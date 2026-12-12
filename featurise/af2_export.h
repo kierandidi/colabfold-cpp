@@ -301,6 +301,31 @@ inline Af2Features makeA3mFeatures(const std::string& a3mText, const Af2Options&
 
 struct Af2Export { Entries entries; std::vector<std::string> said; std::string searchA3m; };
 
+// Structural inputs carry observed topology, including the peptide bonds AF2
+// already implies. Only those redundant edges may be omitted; absent backbone
+// atoms do not declare a break. Model numbering still preserves crop gaps.
+inline void checkAf2Bonds(const Expanded& request, const Json& job) {
+  const auto* topology = job.get("_bondsAreTopology");
+  if (!topology || topology->kind != Json::Bool || !topology->b) {
+    if (!request.bonds.empty()) throw std::runtime_error("AlphaFold 2 takes no declared bond; this job has one");
+    return;
+  }
+  if (const auto* orders = job.get("bondedAtomOrders"); !Json::absent(orders))
+    for (const auto& order : orders->a) if (order.s != "sing")
+      throw std::runtime_error("AlphaFold 2 requires single peptide bonds in structural topology");
+  const auto model = residueNumbers(job, "modelResidueNumbering");
+  for (const auto& bond : request.bonds) {
+    auto from = bond.from, to = bond.to;
+    if (from.residue > to.residue) std::swap(from, to);
+    if (from.asym != to.asym || to.residue != from.residue + 1
+        || !from.hasAtom || !to.hasAtom || from.atom != "C" || to.atom != "N")
+      throw std::runtime_error("AlphaFold 2 supports only adjacent peptide bonds in structural topology");
+    auto numbers = model.find(from.asym + 1);
+    if (numbers != model.end() && numbers->second.at(to.residue - 1) != numbers->second.at(from.residue - 1) + 1)
+      throw std::runtime_error("AlphaFold 2 structural bond crosses a model residue numbering gap");
+  }
+}
+
 inline Af2Export exportAf2(const Args& args) {
   Af2Export out;
   std::string bundleDir = args.option("bundle"), weightsDir = args.option("weights");
@@ -320,7 +345,8 @@ inline Af2Export exportAf2(const Args& args) {
   double jobSeed = 0;
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
-    Job job = jobFromJson(readFile(args.option("job")), &jobTemplates);
+    const auto text = readFile(args.option("job"));
+    Job job = jobFromJson(text, &jobTemplates);
     for (auto& note : job.notes) out.said.push_back("job: " + note);
     Expanded request = expandEntities(job.entities);
     std::vector<std::string> other;
@@ -332,7 +358,8 @@ inline Af2Export exportAf2(const Args& args) {
     }
     if (!request.ligands.empty()) throw std::runtime_error("AlphaFold 2 folds protein chains only; this job has a ligand");
     if (!request.modifications.empty()) throw std::runtime_error("AlphaFold 2 folds the standard residues only; this job has a modified residue");
-    if (!request.bonds.empty()) throw std::runtime_error("AlphaFold 2 takes no declared bond; this job has one");
+    const Json document = parseJson(text);
+    checkAf2Bonds(request, document.isArray() ? document.a.at(0) : document);
     checkConstraints(request.constraints, "", "AlphaFold 2");
     jobSeed = job.seed;
     // the page's rule (web/app.js): a job's own alignments are AlphaFold 3's and fold only with that lineage - refused

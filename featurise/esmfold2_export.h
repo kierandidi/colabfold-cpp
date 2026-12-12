@@ -7,8 +7,10 @@
 //                      [--a3m=<one a protein chain>] [--fold-bundle=<dir>] [--max-msa=16384]
 #pragma once
 #include <cmath>
+#include <cstdlib>
 #include <dirent.h>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -22,17 +24,74 @@ namespace lf {
 
 struct Esmfold2Export { Entries entries; std::string pdb, components; std::vector<std::string> said; };
 
-// a directory holding af3-any-model's esmfold2/<name>.bin.zst
-inline bool esmfold2BlobDir(const std::string& dir) {
-  bool found = false;
+// Structural topology includes implicit peptide links. Only known single C-N
+// links between adjacent standard residues are implicit; public JSON bonds are
+// added covalent restraints. JSON endpoints always use sequence positions.
+inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, const Json& raw) {
+  const Json& job = raw.isArray() ? raw.a.at(0) : raw;
+  const Json* topology = job.get("_bondsAreTopology");
+  if (topology && topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
+  const bool isTopology = topology && topology->b;
+  const Json *pairs = job.get("bondedAtomPairs"), *orders = job.get("bondedAtomOrders"), *types = job.get("bondedAtomTypes");
+  const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
+  if (count > request.bonds.size()) throw std::runtime_error("Topology bond metadata exceeds the expanded bond graph");
+  // jobFromJson already validates typed-bond metadata.
+  auto standard = [&](const BondEnd& e) {
+    if (e.asym < 0 || e.asym >= (int)request.chains.size() || request.chainKinds[e.asym] != "protein" ||
+        e.residue < 1 || e.residue > (int)request.chains[e.asym].size()) return false;
+    for (const auto& m : request.modifications) if (m.chain == e.asym && m.position == e.residue) return false;
+    return std::string("ACDEFGHIKLMNPQRSTVWY").find(request.chains[e.asym][e.residue - 1]) != std::string::npos;
+  };
+  std::vector<DeclaredBond> retained;
+  for (size_t i = 0; i < request.bonds.size(); ++i) {
+    const auto& bond = request.bonds[i];
+    if (i < count) {
+      const std::string kind = Json::absent(types) ? "covale" : jsString(&types->a[i]);
+      if (kind != "covale" && kind != "disulf") throw std::runtime_error("ESMFold2 native export does not support coordination bonds");
+      const bool single = !Json::absent(orders) && jsString(&orders->a[i]) == "sing" && kind == "covale";
+      const auto &a = bond.from.residue < bond.to.residue ? bond.from : bond.to,
+                 &b = bond.from.residue < bond.to.residue ? bond.to : bond.from;
+      if (isTopology && single && standard(a) && standard(b) && a.asym == b.asym && b.residue == a.residue + 1 &&
+          a.hasAtom && b.hasAtom && a.atom == "C" && b.atom == "N") continue;
+    }
+    retained.push_back(bond);
+  }
+  return retained;
+}
+
+// Match the native loader's findBlob and ef2.cu checkpoint walk selection.
+// The selected checkpoint identifier, including a symlink's resolved target,
+// determines the width; neither the directory name nor a raw cache is needed.
+inline int esmfold2BlobBins(const std::string& dir) {
+  std::vector<std::string> found;
   if (DIR* d = opendir(dir.c_str())) {
     while (dirent* e = readdir(d)) {
       std::string n = e->d_name;
-      found = found || (!n.rfind("esmfold2", 0) && n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst"));
+      if (n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst")) found.push_back(n);
     }
     closedir(d);
   }
-  return found;
+  if (found.size() > 1) {
+    std::ifstream src(dir + "/.source");
+    std::string url((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
+    const std::string named = url.substr(url.rfind('/') + 1);
+    for (const std::string& n : found) if (n == named) { found = {n}; break; }
+  }
+  if (found.size() != 1)
+    throw std::runtime_error(dir + " holds " + (found.empty() ? "no *.bin.zst" : "more than one *.bin.zst") +
+                             " and no manifest.json; select one checkpoint with .source");
+  char* real = realpath((dir + "/" + found[0]).c_str(), nullptr);
+  const std::string path = real ? real : dir + "/" + found[0];
+  free(real);
+  std::string base = path.substr(path.rfind('/') + 1);
+  if (base.size() <= 8 || base.compare(base.size() - 8, 8, ".bin.zst"))
+    throw std::runtime_error(path + ": selected ESMFold2 blob target must end in .bin.zst");
+  base.resize(base.size() - 8);  // .bin.zst
+  if (base.size() > 5 && !base.compare(base.size() - 5, 5, ".int8")) base.resize(base.size() - 5);
+  if (base == "esmfold2" || base == "esmfold2_1" || base == "esmfold2_fast" || base == "esmfold2_1_fast") return 64;
+  if (base == "esmfold2_lm300m" || base == "esmfold2_lm600m") return 128;
+  throw std::runtime_error(dir + ": no known ESMFold2 distogram width for " + base +
+                           " (esmfold2, esmfold2_fast, esmfold2_1, esmfold2_1_fast, esmfold2_lm600m, esmfold2_lm300m)");
 }
 
 inline Esmfold2Export exportEsmfold2(const Args& args) {
@@ -44,10 +103,12 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   std::string kinds = args.option("kinds");
   ComponentSource components(args);
   Expanded request;
+  std::vector<DeclaredBond> declaredBonds;
   bool haveJob = false;
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
-    Job job = jobFromJson(readFile(args.option("job")));
+    const std::string text = readFile(args.option("job"));
+    Job job = jobFromJson(text);
     for (auto& note : job.notes) out.said.push_back("job: " + note);
     // the page's rule (web/app.js): a job's own alignments are AlphaFold 3's - refused, where they had been dropped in
     // silence (the fold run from each chain's own row); --a3m names an alignment instead
@@ -57,6 +118,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     checkConstraints(request.constraints, "esmfold2", "ESMFold2");
     for (auto& t : request.templates)
       if (t.second.kind == "upload") throw std::runtime_error("ESMFold2 takes no template; this job has one");
+    declaredBonds = esmfold2DeclaredBonds(request, parseJson(text));
     haveJob = true;
     sequence = request.sequence;
     kinds.clear();
@@ -89,7 +151,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
   if (!kinds.empty()) o.chainKinds = splitOn(kinds, ',');
-  if (haveJob) o.bonds = request.bonds;
+  if (haveJob) o.bonds = declaredBonds;
   // featuriseForEsmfold2: AF3's featuriser with no terminal atoms, symmetric bonds and an atomised residue bonded in
   o.terminalAtoms = 1;
   o.symmetriseBonds = true;
@@ -164,9 +226,8 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   {
     int bins = 128;
     std::string bundle = args.option("fold-bundle");
-    // (af3-any-model's ESMFold2 blobs, a directory with no manifest, are biohub's released checkpoints: AF3's 64 bins -
-    // and the port refuses a fold whose weights say otherwise, meta/contactBinsFor against its distogram's width)
-    if (!bundle.empty() && !std::ifstream(bundle + "/manifest.json") && esmfold2BlobDir(bundle)) bins = 64;
+    // The native port also validates meta/contactBinsFor against the loaded distogram width.
+    if (!bundle.empty() && !std::ifstream(bundle + "/manifest.json")) bins = esmfold2BlobBins(bundle);
     else if (!bundle.empty()) {
       Json m = parseJson(readFile(bundle + "/manifest.json"));
       const Json* trunk = m.get("trunk");

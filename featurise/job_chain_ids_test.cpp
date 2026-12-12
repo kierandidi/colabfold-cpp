@@ -1,0 +1,43 @@
+// c++ -std=c++17 -O2 -ffp-contract=off -pthread featurise/job_chain_ids_test.cpp -ldl -o /tmp/job_chain_ids_test && /tmp/job_chain_ids_test
+// Two AlphaFold 3 input rules (job.h jobFromJson): a chain id is upper-case ASCII letters and names one chain
+// (google-deepmind/alphafold3 f43dfb8), and an empty template map written as `templateIndices: null` by
+// AlphaFold < 3.0.4 is read as [] (2546145). The refusal sentences are web/job-json.js's, byte for byte.
+#include "job.h"
+#include <cassert>
+#include <iostream>
+using namespace lf;
+
+static std::string refusal(const std::string& text) {
+  try { jobFromJson(text); } catch (const Refusal& r) { return r.what(); }
+  return "(no refusal)";
+}
+static std::string open(const std::string& sequences) {
+  return R"({"dialect": "alphafold3", "version": 2, "name": "t", "modelSeeds": [1], "sequences": [)" + sequences + "]}";
+}
+
+int main() {
+  // accepted: what AlphaFold 3 accepts
+  Job ok = jobFromJson(open(R"({"protein": {"id": ["A", "AB"], "sequence": "ACDEFGHIK"}},)"
+                            R"({"ligand": {"id": "ZZ", "ccdCodes": ["ATP"]}})"));
+  assert(ok.entities.size() == 2);
+  for (std::string id : {"a", "A1", "A B", ""}) {
+    std::string got = refusal(open(R"({"protein": {"id": ")" + id + R"(", "sequence": "ACDEFGHIK"}})"));
+    assert(got == "chain id \"" + id + "\" is not upper-case letters A-Z, which AlphaFold 3 requires");
+  }
+  assert(refusal(open(R"({"protein": {"id": ["A", "B"], "sequence": "ACDEFGHIK"}},)"
+                      R"({"ligand": {"id": "A", "ccdCodes": ["ATP"]}})"))
+         == "chain id \"A\" names two chains, and AlphaFold 3 refuses a duplicate id");
+
+  auto templ = [](const std::string& map) {
+    return open(R"({"protein": {"id": "A", "sequence": "ACDEFGHIK", "templates": [{"mmcif": "data_T\n_atom_site.id 1", )"
+                + map + "}]}}");
+  };
+  Job empty = jobFromJson(templ(R"("queryIndices": [], "templateIndices": null)"));
+  assert(empty.entities[0].templ && empty.entities[0].templ->hasMapping && empty.entities[0].templ->mapping.empty());
+  assert(refusal(templ(R"("queryIndices": [0], "templateIndices": null)")).find("one length") != std::string::npos);
+  // ...and through the exporters' lift (jobFromJson with `lifted`, web/job-json.js liftJobTemplates)
+  std::vector<std::vector<JobTemplate>> lifted;
+  jobFromJson(templ(R"("queryIndices": [], "templateIndices": null)"), &lifted);
+  assert(lifted.size() == 1 && lifted[0].size() == 1 && lifted[0][0].hasMapping && lifted[0][0].mapping.empty());
+  std::cout << "job_chain_ids_test: ok\n";
+}

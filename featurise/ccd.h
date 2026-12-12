@@ -22,6 +22,7 @@
 
 #include "jsnum.h"
 #include "tables.h"
+#include "ccd_metal.h"
 
 namespace lf {
 
@@ -192,7 +193,20 @@ inline int elementNumber(const std::string& symbol) {      // ELEMENT_SYMBOLS.in
   return 0;
 }
 
-inline Component parseCcdComponent(const std::string& text) {
+inline void rejectDeclaredCcdMetalBonds(const std::string& text) {
+  const auto metalBonds = loopOf(text, "_chem_comp_bond");
+  for (const auto& row : metalBonds.rows) {
+    auto flag = [&](const std::string& name) {
+      for (size_t i = 0; i < metalBonds.columns.size(); ++i)
+        if (metalBonds.columns[i] == name) return upper(row.at(i));
+      return std::string();
+    };
+    rejectDeclaredCcdMetalBond(flag("pdbx_metal_coordination_flag"), flag("pdbx_metal_pi_flag"));
+  }
+}
+
+inline Component parseCcdComponent(const std::string& text, bool annotated = false) {
+  if (annotated) rejectDeclaredCcdMetalBonds(text);
   Component c;
   c.code = cifValue(text, "_chem_comp.id");
   if (c.code.empty()) throw std::runtime_error("this mmCIF has no _chem_comp.id");
@@ -248,6 +262,7 @@ inline Component parseCcdComponent(const std::string& text) {
     a.name = atOr(row, "atom_id", "");
     byName[a.name] = (int)c.atoms.size();
     a.element = elementNumber(upper(atOr(row, "type_symbol", "")));
+    if (annotated && !a.element && upper(atOr(row, "type_symbol", "")) != "X") throw std::runtime_error(c.code + ": no atomic number for element " + atOr(row, "type_symbol", ""));
     double q = jsParseFloat(atOr(row, "charge", "0"));
     a.charge = (std::isnan(q) || q == 0) ? 0 : q;
     a.leaving = upper(atOr(row, "pdbx_leaving_atom_flag", "N")) == "Y";

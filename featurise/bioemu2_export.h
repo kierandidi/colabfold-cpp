@@ -18,6 +18,7 @@
 #include "af3_export.h"
 #include "inchi_order.h"   // (BioEmu2's SMILES ligand: the InChI round trip)
 #include "bioemu2_steering.h"
+#include "bioemu2_physicality.h"
 #include "entries.h"
 #include "fetch.h"
 #include "jsmath.h"
@@ -493,7 +494,10 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     conf += std::string(firstBond ? "" : ",") + "[" + std::to_string(ai->second) + "," + std::to_string(bi->second) + "]";
     firstBond = false;
   }
-  out.confidence = conf + "]}";
+  out.confidence = conf + "]";
+  if (args.has("physicality")) out.confidence += ",\"physicality\":" +
+      input::dump(bioemu2::physicality::metadata(F, job, outputResidue));
+  out.confidence += "}";
   out.said = std::to_string(T) + " tokens, " + std::to_string(F.atoms) + " atoms (" + std::to_string(N) + " padded), "
            + std::to_string(S) + " MSA rows, " + mode
            + (x0.empty() ? "" : ", propagating " + jsNumber(propagationSteps) + " step(s)") + " -> " + args.positional;
