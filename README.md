@@ -70,7 +70,10 @@ Coordinate annotations become sparse protein templates. AF2 permits one
 combined template per chain; ESMFold2 and BioEmu2 refuse coordinate templates.
 
 Null search requests and template-hit search files require a separate search
-pipeline and are refused here. All native entrypoints reject typed coordination
+pipeline and are refused here. Structural inputs also refuse residue insertion
+codes and components with declared metal coordination (for example HEM, HEC,
+SF4, FES, CLA and B12); ordinary JSON retains its existing CCD behavior.
+All native entrypoints reject typed coordination
 rather than reinterpreting it as covalent. Bond orders remain publication
 metadata under each model's existing feature policy. Custom CCD stereo must
 agree with complete, representable reference geometry. Publication retains
