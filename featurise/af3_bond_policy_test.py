@@ -44,6 +44,8 @@ class Af3BondPolicyTest(unittest.TestCase):
                    f'--family={family}', f'--job={source}', '--seed=7']
         if job.get("_bondsAreTopology"):
             command.append("--annotated-topology")
+        if ccd := os.environ.get("LOCALFOLD_TEST_CCD"):
+            command.append(f"--ccd={ccd}")
         result = subprocess.run(command, capture_output=True, text=True)
         if error:
             self.assertNotEqual(result.returncode, 0)
