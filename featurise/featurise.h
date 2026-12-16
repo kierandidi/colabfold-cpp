@@ -279,12 +279,12 @@ inline std::vector<std::set<int>> declaredLigandLeavingAtoms(int chainCount, con
   }
   return out;
 }
-// AF3's own ligand rule (declared-leaving.js glycanO1Leaving): every glycan residue drops O1 unless O1 is a bond's end
+// Ordinary JSON keeps AF3's O1 rule; authored glycans lose O1 only at a linked anomeric C1.
 inline std::vector<Component> glycanO1Leaving(int chainCount, const std::vector<Component>& ligands, const FeaturiseOptions& o) {
-  std::vector<std::pair<int, int>> bonded;
+  std::vector<BondEnd> bonded;
   for (auto& bond : o.bonds)
     for (const BondEnd* e : {&bond.from, &bond.to})
-      if (e->hasAtom && e->atom == "O1") bonded.push_back({e->asym, e->residue});
+      if (e->hasAtom && (e->atom == "O1" || e->atom == "C1")) bonded.push_back(*e);
   std::vector<Component> out;
   for (size_t k = 0; k < ligands.size(); ++k) {
     const Component& l = ligands[k];
@@ -294,9 +294,12 @@ inline std::vector<Component> glycanO1Leaving(int chainCount, const std::vector<
     std::set<int> drop;
     for (size_t p = 0; p < parts.size(); ++p) {
       if (!parts[p].glycan) continue;
-      bool isBonded = false;
-      for (auto& [a, r] : bonded) if (a == asym && (parts.size() == 1 || r == (int)p + 1)) isBonded = true;
-      if (isBonded) continue;
+      bool oxygenBonded = false, carbonBonded = false;
+      for (const auto& e : bonded) if (e.asym == asym && (parts.size() == 1 || e.residue == (int)p + 1)) {
+        oxygenBonded |= e.atom == "O1";
+        carbonBonded |= e.atom == "C1";
+      }
+      if (oxygenBonded || (o.annotated && !carbonBonded)) continue;
       for (int at = parts[p].from; at < parts[p].from + parts[p].count; ++at) if (l.atoms[at].name == "O1") drop.insert(at);
     }
     out.push_back(withoutAtoms(l, drop));

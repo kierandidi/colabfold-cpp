@@ -59,6 +59,29 @@ class Af3BondPolicyTest(unittest.TestCase):
         matrix = struct.unpack('<' + 'f' * (len(data) // 4), data)
         self.assertEqual(matrix, (0, expected, expected, 0))
 
+    def test_annotated_glycans_keep_reducing_end_oxygen(self):
+        for topology in (False, True):
+            for acceptor in (None, 'O1', 'C1', 'O4', 'O6'):
+                for separate in (False, True):
+                    with self.subTest(topology=topology, acceptor=acceptor, separate=separate):
+                        job = request(sequence='A', topology=topology)
+                        for key in ('modelResidueNumbering', 'residueNumbering'):
+                            job.pop(key)
+                        job['sequences'].append({'ligand': dict(id='L', ccdCodes=['GLC'] if separate else ['GLC', 'GLC'])})
+                        if separate:
+                            job['sequences'].append({'ligand': dict(id='M', ccdCodes=['GLC'])})
+                        job['bondedAtomPairs'] = [] if acceptor is None else [
+                            [['L', 1, acceptor], ['M' if separate else 'L', 1 if separate else 2, 'C1']]]
+                        if topology:
+                            job['bondedAtomTypes'] = ['covale'] * len(job['bondedAtomPairs'])
+                            job['bondedAtomOrders'] = ['sing'] * len(job['bondedAtomPairs'])
+                        features = self.export(job, 'alphafold3')
+                        chars = integers(features, 'batch.refAtomNameChars')
+                        names = [''.join(chr(v + 32) for v in chars[i:i+4]).strip() for i in range(0, len(chars), 4)]
+                        expected = int(acceptor == 'O1' or (topology and acceptor != 'C1'))
+                        expected += int(topology and acceptor is None)
+                        self.assertEqual(names.count('O1'), expected)
+
     def test_intellifold_connections_and_implicit_backbone(self):
         for topology in (False, True):
             with self.subTest(topology=topology):
