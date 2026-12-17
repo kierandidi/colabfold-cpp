@@ -175,6 +175,16 @@ class BoundaryTest(unittest.TestCase):
             with self.subTest(change=changed):
                 self.prepare(source.replace(original, changed), '.cif', flags=flags,
                              error='incomplete reference conflicts')
+        # A mixed CCD table gives non-stereo components null stereo cells.
+        # Missing labels make no claim; explicit N/R/S still must match.
+        for stereo in ('?', '.', 'N', 'R'):
+            with self.subTest(stereo=stereo):
+                labelled = source.replace('_chem_comp_atom.charge\n',
+                    '_chem_comp_atom.charge\n_chem_comp_atom.pdbx_stereo_config\n')
+                labelled = labelled.replace('CUS C1 C 0\n', f'CUS C1 C 0 {stereo}\n')
+                labelled = labelled.replace('CUS N1 N 0\n', f'CUS N1 N 0 {stereo}\n')
+                self.prepare(labelled, '.cif', flags=flags,
+                             error=None if stereo in ('?', '.') else 'incomplete reference conflicts')
         # An unknown charge in both sources still supplies no charge authority.
         dictionary.write_text(reference.replace('CUS C1 C 0', 'CUS C1 C ?'))
         self.prepare(source.replace('CUS C1 C 0', 'CUS C1 C ?'), '.cif', flags=flags,

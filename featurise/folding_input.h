@@ -327,6 +327,7 @@ inline std::string structuralReference(const Block& entry, const std::string& co
         if (!left->second.count(field)) continue;
         const auto value = at(left->second, field, i);
         if (std::string(field) == "charge" && absent(value)) mismatch();
+        if (std::string(field) == "pdbx_stereo_config" && absent(value)) continue;
         if (upper(value) != upper(at(right->second, field, found->second))) mismatch();
       }
     }
