@@ -369,6 +369,8 @@ inline void validateAtomIdentities(const rfd4p::cif::AtomSite& atoms, const Comp
 }
 
 inline Prepared structural(const Block& block, const Json& control, const Args& args, const fs::path& path) {
+  if (block.count("folding_residue_aliases"))
+    throw std::runtime_error("Native folding cannot consume JAX-prepared residue aliases; use the original CIF");
   Prepared out; out.source = block;
   if (!block.count("atom_site")) throw std::runtime_error("A sequence-only CIF requires folding_input mode=json");
   auto atoms = rfd4p::cif::readAtomSite(block);

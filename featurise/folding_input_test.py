@@ -145,6 +145,8 @@ class BoundaryTest(unittest.TestCase):
     def test_reserved_topology_and_insertion_codes_refuse_early(self):
         job = request(); job['_bondsAreTopology'] = True
         self.prepare(job, error='reserved for structural')
+        self.prepare(CIF + '\n_folding_residue_aliases.comp_id L:1\n', '.cif',
+                     error='JAX-prepared residue aliases; use the original CIF')
         # The common CIF reader omits insertion codes; inspect original rows.
         text = CIF.replace('_atom_site.B_iso_or_equiv', '_atom_site.pdbx_PDB_ins_code\n_atom_site.B_iso_or_equiv')
         text = text.replace(' 1 0\n', ' 1 A 0\n')
