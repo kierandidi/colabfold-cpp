@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "jsmath.h"
+#include "job.h"
 #include "ccd.h"
 #include "msa.h"
 #include "tables.h"
@@ -853,6 +854,16 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     std::string where = "bond " + std::to_string(i + 1);
     const BondEnd &f = o.bonds[i].from, &t = o.bonds[i].to;
     const int from = tokenOfEndpoint(f, where + " from"), to = tokenOfEndpoint(t, where + " to");
+    // Chai/Boltz sequence inputs leave standard backbone links implicit.
+    // Project only their neural bond features; retain the complete o.bonds graph.
+    if (o.annotated && (o.declaredBondFeature || o.declaredPolymerBonds == 1) &&
+        i < o.topologyCovalentBonds.size() && o.topologyCovalentBonds[i] &&
+        i < o.topologySingleBonds.size() && o.topologySingleBonds[i] &&
+        f.asym == t.asym && !isLigandEnd(f) && f.hasAtom && t.hasAtom) {
+      const auto &a = residues[globalResidue(f)], &c = residues[globalResidue(t)];
+      if (implicitBackboneLink(kinds[f.asym], a.code, c.code, a.modified, c.modified,
+                               f.residue, f.atom, t.residue, t.atom)) continue;
+    }
     if (o.declaredBondFeature) {
       if (b.declaredBondMatrix.empty()) b.declaredBondMatrix.assign((size_t)tokens * tokens, 0);
       b.declaredBondMatrix[(size_t)from * tokens + to] = 1;

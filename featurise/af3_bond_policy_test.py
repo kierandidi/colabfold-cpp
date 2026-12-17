@@ -1,6 +1,7 @@
 """CPU declared-bond regressions; LOCALFOLD_TEST_NATIVE names the common binary."""
 import copy
 import json
+import itertools
 import os
 from pathlib import Path
 import struct
@@ -83,6 +84,31 @@ class Af3BondPolicyTest(unittest.TestCase):
                         expected = int(acceptor == 'O1' or (topology and acceptor != 'C1'))
                         expected += int(topology and acceptor is None)
                         self.assertEqual(names.count('O1'), expected)
+
+    def test_chai_boltz_backbone_projection(self):
+        for family in ('chai1', 'boltz2'):
+            for kind, sequence, atoms, modification in (
+                    ('protein', 'SA', ('C', 'N'), {'ptmType': 'SEP', 'ptmPosition': 1}),
+                    ('rna', 'UA', ("O3'", 'P'), {'modificationType': 'PSU', 'basePosition': 1}),
+                    ('dna', 'CA', ("O3'", 'P'), {'modificationType': '5HC', 'basePosition': 1})):
+                for topology, modified, reverse in itertools.product((False, True), repeat=3):
+                    with self.subTest(family=family, kind=kind, topology=topology, modified=modified, reverse=reverse):
+                        job = request(atoms=atoms, topology=topology)
+                        payload = dict(id='A', sequence=sequence, modifications=[modification] if modified else [])
+                        if kind == 'protein':
+                            payload.update(unpairedMsa='', pairedMsa='', templates=[])
+                        job['sequences'] = [{kind: payload}]
+                        if reverse:
+                            job['bondedAtomPairs'][0].reverse()
+                        actual = self.export(job, family)
+                        if topology and not modified:
+                            plain = copy.deepcopy(job)
+                            for key in ('_bondsAreTopology', 'bondedAtomPairs', 'bondedAtomTypes', 'bondedAtomOrders'):
+                                plain.pop(key, None)
+                            self.assertEqual(actual, self.export(plain, family))
+                        else:
+                            key = 'batch.declaredBondMatrix' if family == 'chai1' else 'batch.bondMatrix'
+                            self.assertTrue(any(actual[key][1]))
 
     def test_intellifold_connections_and_implicit_backbone(self):
         for topology in (False, True):
