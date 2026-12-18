@@ -106,6 +106,21 @@ class HelicoContactsTest(unittest.TestCase):
         expected[first * size + second] = expected[second * size + first] = 2
         self.assertEqual(features["batch.contactState"], tuple(expected))
 
+    def test_modified_residues_and_ligands_keep_unknown_restype(self):
+        # Helico data.py to_features assigns modified/ligand tokens UNK, even with a CCD letter.
+        for kind, code, sequence in (("protein", "CSD", "C"), ("protein", "SCY", "C"),
+                                     ("protein", "SEP", "S"), ("rna", "A3P", "A"), ("ligand", "GLY", None)):
+            with self.subTest(kind=kind, code=code):
+                fields = dict(id="X", ccdCodes=[code]) if kind == "ligand" else dict(
+                    id="X", sequence=sequence, modifications=[dict(ptmType=code, ptmPosition=1)] if kind == "protein"
+                    else [dict(modificationType=code, basePosition=1)])
+                job = request(); job["sequences"] = [{kind: fields}]
+                if kind == "ligand":
+                    job["sequences"].insert(0, {"protein": dict(id="P", sequence="A")})
+                types = self.export(self.prepare(job))["batch.aatype"][int(kind == "ligand"):]
+                self.assertGreater(len(types), 1)
+                self.assertEqual(set(types), {20})
+
     def test_contact_endpoint_without_consumed_token_refuses(self):
         job = request(); job["helicoContacts"] = self.contacts()
         job["sequences"][0]["protein"]["modifications"] = [dict(ptmType="CUS", ptmPosition=1)]
