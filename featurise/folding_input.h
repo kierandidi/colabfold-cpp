@@ -283,6 +283,32 @@ struct SourceResidue {
   std::vector<int> atoms;
 };
 
+// Named heavy-atom graph, independent of coordinates, row order and hydrogens.
+inline std::vector<std::array<std::string,4>> referenceGraph(const Block& block) {
+  std::vector<std::array<std::string,4>> graph;
+  std::set<std::string> heavy;
+  if (!block.count("chem_comp_atom")) return graph;
+  const auto& atoms = block.at("chem_comp_atom");
+  for (size_t i = 0; i < atoms.at("atom_id").size(); ++i) {
+    const auto element = upper(at(atoms, "type_symbol", i)), name = at(atoms, "atom_id", i);
+    if (element == "H" || element == "D" || element == "T") continue;
+    const auto charge = rfd4p::cif::safeFloat(at(atoms, "charge", i));
+    if (!std::isfinite(charge) || !heavy.insert(name).second) return {};
+    graph.push_back({"atom", name, element, std::to_string(charge)});
+  }
+  if (block.count("chem_comp_bond")) {
+    const auto& bonds = block.at("chem_comp_bond");
+    for (size_t i = 0; i < bonds.at("atom_id_1").size(); ++i) {
+      const auto a = at(bonds, "atom_id_1", i), b = at(bonds, "atom_id_2", i);
+      if (!heavy.count(a) || !heavy.count(b)) continue;
+      const auto order = upper(at(bonds, "pdbx_aromatic_flag", i)) == "Y" ? "AROM" : upper(at(bonds, "value_order", i));
+      graph.push_back({"bond", std::min(a,b), std::max(a,b), order});
+    }
+  }
+  std::sort(graph.begin(), graph.end());
+  return graph;
+}
+
 // RCSB coordinate files include complete component graphs but often no reference
 // coordinates. Reuse a named dictionary entry only when every declared chemical
 // field and the complete atom/bond inventory agree; never replace custom chemistry.
@@ -293,7 +319,24 @@ inline std::string structuralReference(const Block& entry, const std::string& co
   for (const auto& [key, values] : atoms)
     if (key.find("Cartn_") != std::string::npos)
       for (const auto& v : values) coordinates |= std::isfinite(rfd4p::cif::safeFloat(v));
-  if (coordinates) return serialize(entry, code);
+  if (coordinates) {
+    Block completed = entry;
+    // AtomWorks omits this field. Recover only missing metadata from an unchanged
+    // named graph; preserve explicit unknowns and every authored coordinate.
+    if (!entry.at("chem_comp").count("one_letter_code")) {
+      std::string text;
+      try { text = source.file.empty() ? ccdText(code, false) : ccdFileText(source.file, code); }
+      catch (const std::runtime_error&) {} // A complete custom component needs no dictionary.
+      if (!text.empty()) {
+        const auto reference = cif(text);
+        const auto graph = referenceGraph(entry);
+        if (!graph.empty() && graph == referenceGraph(reference) && reference.count("chem_comp") &&
+            reference.at("chem_comp").count("one_letter_code"))
+          completed["chem_comp"]["one_letter_code"] = reference.at("chem_comp").at("one_letter_code");
+      }
+    }
+    return serialize(completed, code);
+  }
   const auto text = source.file.empty() ? ccdText(code) : ccdFileText(source.file, code);
   const auto reference = cif(text);
   auto mismatch = [&]() { throw std::runtime_error(code + ": incomplete reference conflicts with the named CCD; provide a complete custom CCD"); };
