@@ -514,7 +514,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     Json pair = array();
     for (int atom : {b.u, b.v}) {
       const auto& residue = residues[atomResidue[atom]];
-      if ((model == "alphafold3" || model == "af3") && b.type == 2 && residue.kind == "ligand") {
+      if (annotatedPolicy(model).doubleLinkLeaving && b.type == 2 && residue.kind == "ligand") {
         const auto component = components.get(residue.code);
         std::set<std::string> observed;
         for (int site : residue.atoms) observed.insert(atoms.atomName[site]);

@@ -7,13 +7,21 @@ namespace lf {
 struct AnnotatedPolicy {
   bool polymerLinks = false, atomizeLinks = false, oneResiduePairEdge = false;
   bool singleInterResidue = false, templates = true, fixedLigandReference = false;
+  bool doubleLinkLeaving = false;
 };
 inline AnnotatedPolicy annotatedPolicy(std::string model) {
   if (model == "af3") model = "alphafold3";
+  else if (model == "openbind") model = "openbind0";
+  else if (model == "if2" || model == "intellifold") model = "intellifold2";
+  else if (model == "rf3") model = "rosettafold3";
+  else if (model == "chai") model = "chai1";
+  else if (model == "mol-1") model = "mol1";
   static const std::map<std::string, AnnotatedPolicy> policies{
-    {"alphafold3", {true}}, {"intellifold2", {true}},
+    {"alphafold3", {true, false, false, false, true, false, true}},
+    {"intellifold2", {true, false, false, false, true, false, true}},
     {"openbind0", {false, true}},
-    {"boltz2", {false, false, true}}, {"chai1", {false, false, true}},
+    {"boltz2", {false, false, true, false, true, false, true}},
+    {"chai1", {false, false, true}},
     {"bioemu2", {false, false, true, false, false, true}},
     {"esmfold2", {false, false, false, true, false}},
     {"esmfold2_fast", {false, false, false, true, false}},

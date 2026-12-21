@@ -655,7 +655,7 @@ inline Af3Export exportAf3(const Args& args) {
             topologyCovalentBonds[i] = Json::absent(types) || (types->a[i].isString() &&
                 (types->a[i].s == "covale" || types->a[i].s == "disulf"));
             if (topologyCovalentBonds[i] && !Json::absent(orders) && orders->a[i].s == "doub" &&
-                familyBase(familyName) == "alphafold3") af3DoubleLinks.push_back(i);
+                annotatedPolicy(familyBase(familyName)).doubleLinkLeaving) af3DoubleLinks.push_back(i);
             topologySingleBonds[i] = Json::absent(orders) || (orders->a[i].isString() && orders->a[i].s == "sing");
           }
         }

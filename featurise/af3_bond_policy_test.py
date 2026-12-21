@@ -84,54 +84,72 @@ class Af3BondPolicyTest(unittest.TestCase):
                         expected = int(acceptor == 'O1' or (topology and acceptor != 'C1'))
                         expected += int(topology and acceptor is None)
                         self.assertEqual(names.count('O1'), expected)
+        for family in ('boltz2', 'intellifold2'):
+            for acceptor, separate in (('O4', False), (None, True)):
+                with self.subTest(family=family, acceptor=acceptor, separate=separate):
+                    job = request(sequence='A', topology=True)
+                    for key in ('modelResidueNumbering', 'residueNumbering'):
+                        job.pop(key)
+                    job['sequences'].append({'ligand': dict(id='L', ccdCodes=['GLC'] if separate else ['GLC', 'GLC'])})
+                    if separate:
+                        job['sequences'].append({'ligand': dict(id='M', ccdCodes=['GLC'])})
+                    job['bondedAtomPairs'] = [] if acceptor is None else [
+                        [['L', 1, acceptor], ['M' if separate else 'L', 1 if separate else 2, 'C1']]]
+                    job['bondedAtomTypes'] = ['covale'] * len(job['bondedAtomPairs'])
+                    job['bondedAtomOrders'] = ['sing'] * len(job['bondedAtomPairs'])
+                    features = self.export(job, family)
+                    chars = integers(features, 'batch.refAtomNameChars')
+                    names = [''.join(chr(v + 32) for v in chars[i:i+4]).strip() for i in range(0, len(chars), 4)]
+                    self.assertEqual(names.count('O1'), 2)
 
     @unittest.skipUnless(os.environ.get("ATOMWORKS_CASES"), "requires the public AtomWorks matrix")
     def test_af3_linked_retinal_uses_product_inventory(self):
-        for case in ("bonded_retinal", "hydrated_retinal"):
-            source = Path(os.environ["ATOMWORKS_CASES"]) / (case + ".cif")
-            prepared = self.root / case
-            args = [str(BINARY), "prepare-input", f"--input={source}", f"--out={prepared}",
-                    "--family=alphafold3"]
-            if ccd := os.environ.get("LOCALFOLD_TEST_CCD"):
-                args.append(f"--ccd={ccd}")
-            subprocess.run(args, check=True, capture_output=True, text=True)
-            job = json.loads((prepared / "job.json").read_text())
-            linked = job["bondedAtomPairs"][job["bondedAtomOrders"].index("doub")]
-            self.assertEqual(linked, [["A", 4, "NZ"], ["P", 1, "C15"]])
-            # Plain JSON retains AF3's full named CCD inventory.
-            ordinary = {k: v for k, v in job.items() if k != "_bondsAreTopology"}
-            regular = self.export(ordinary, "alphafold3")
-            self.assertEqual(integers(regular, "batch.asymId").count(2), 21)
-            single = copy.deepcopy(job)
-            single['bondedAtomOrders'][job['bondedAtomOrders'].index("doub")] = "sing"
-            self.assertEqual(integers(self.export(single, "alphafold3"), "batch.asymId").count(2), 21)
-            if ccd:
-                named = {k: v for k, v in job.items() if k != "userCCD"}
-                self.assertEqual(integers(self.export(named, "alphafold3"), "batch.asymId").count(2), 20)
-            # Contradictory metadata must fail before an endpoint is removed.
-            conflict = copy.deepcopy(job)
-            conflict["bondedAtomPairs"].append([["P", 1, "O1"], ["A", 4, "NZ"]])
-            conflict["bondedAtomOrders"].append("sing")
-            conflict["bondedAtomTypes"].append("covale")
-            self.export(conflict, "alphafold3", error="explicit leaving atom O1")
-            for reverse in (False, True):
-                with self.subTest(case=case, reverse=reverse):
-                    if reverse:
-                        linked.reverse()
-                    features = self.export(job, "alphafold3")
-                    dense = int(features["batch.dense"][1][0])
-                    chars = integers(features, "batch.refAtomNameChars")
-                    chains = integers(features, "batch.asymId")
-                    names = {''.join(chr(v + 32) for v in chars[4*t*dense:4*t*dense+4]).strip(): t
-                             for t, chain in enumerate(chains) if chain == 2}
-                    self.assertEqual(chains.count(2), 20)
-                    self.assertEqual(set(names), {f"C{i}" for i in range(1, 21)})
-                    n = len(chains)
-                    matrix = struct.unpack(f"<{n*n}f", features["batch.bondMatrix"][1])
-                    i, j = 3, names["C15"]
-                    if reverse:
-                        i, j = j, i
-                    self.assertEqual(matrix[i*n+j], 1)
+        for family in ("alphafold3", "af3", "boltz2", "intellifold2", "if2", "intellifold"):
+            for case in ("bonded_retinal", "hydrated_retinal"):
+                source = Path(os.environ["ATOMWORKS_CASES"]) / (case + ".cif")
+                prepared = self.root / f"{family}-{case}"
+                args = [str(BINARY), "prepare-input", f"--input={source}", f"--out={prepared}",
+                        f"--family={family}"]
+                if ccd := os.environ.get("LOCALFOLD_TEST_CCD"):
+                    args.append(f"--ccd={ccd}")
+                subprocess.run(args, check=True, capture_output=True, text=True)
+                job = json.loads((prepared / "job.json").read_text())
+                linked = job["bondedAtomPairs"][job["bondedAtomOrders"].index("doub")]
+                self.assertEqual(linked, [["A", 4, "NZ"], ["P", 1, "C15"]])
+                # Plain JSON retains the full named CCD inventory.
+                ordinary = {k: v for k, v in job.items() if k != "_bondsAreTopology"}
+                regular = self.export(ordinary, family)
+                self.assertEqual(integers(regular, "batch.asymId").count(2), 21)
+                single = copy.deepcopy(job)
+                single['bondedAtomOrders'][job['bondedAtomOrders'].index("doub")] = "sing"
+                self.assertEqual(integers(self.export(single, family), "batch.asymId").count(2), 21)
+                if ccd:
+                    named = {k: v for k, v in job.items() if k != "userCCD"}
+                    self.assertEqual(integers(self.export(named, family), "batch.asymId").count(2), 20)
+                # Contradictory metadata must fail before an endpoint is removed.
+                conflict = copy.deepcopy(job)
+                conflict["bondedAtomPairs"].append([["P", 1, "O1"], ["A", 4, "NZ"]])
+                conflict["bondedAtomOrders"].append("sing")
+                conflict["bondedAtomTypes"].append("covale")
+                self.export(conflict, family, error="explicit leaving atom O1")
+                for reverse in (False, True):
+                    with self.subTest(family=family, case=case, reverse=reverse):
+                        if reverse:
+                            linked.reverse()
+                        features = self.export(job, family)
+                        dense = int(features["batch.dense"][1][0])
+                        chars = integers(features, "batch.refAtomNameChars")
+                        chains = integers(features, "batch.asymId")
+                        names = {''.join(chr(v + 32) for v in chars[4*t*dense:4*t*dense+4]).strip(): t
+                                 for t, chain in enumerate(chains) if chain == 2}
+                        self.assertEqual(chains.count(2), 20)
+                        self.assertEqual(set(names), {f"C{i}" for i in range(1, 21)})
+                        n = len(chains)
+                        matrix = struct.unpack(f"<{n*n}f", features["batch.bondMatrix"][1])
+                        i, j = 3, names["C15"]
+                        if reverse:
+                            i, j = j, i
+                        self.assertEqual(matrix[i*n+j], 1)
 
     def test_chai_boltz_backbone_projection(self):
         for family in ('chai1', 'boltz2'):

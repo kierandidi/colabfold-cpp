@@ -3,6 +3,7 @@
 // twice (its unpaired MSA and its query-only "paired" one, never deduplicated); a heteromer pairs and then drops the
 // unpaired copy, leaving one row. The export decides that (af3_export.h duplicateQueryRow); this holds the option's
 // contract and the separate public-JSON/annotated-topology polymer bond policies.
+#include "annotated_policy.h"
 #include "featurise.h"
 #include <cassert>
 #include <iostream>
@@ -101,5 +102,9 @@ int main() {
   ret.atoms[1].leaving = true;
   ret.bonds[0].order = 1;
   assert(doubleLinkLeavingAtom(ret, 1, "C15", {}) == -1);
+  for (const char* family : {"alphafold3", "af3", "boltz2", "intellifold2", "if2", "intellifold"})
+    assert(annotatedPolicy(family).doubleLinkLeaving);
+  for (const char* family : {"openbind0", "openbind", "chai1", "chai", "rosettafold3", "rf3", "protenix2", "mol1", "mol-1", "opendde"})
+    assert(!annotatedPolicy(family).doubleLinkLeaving);
   std::cout << "AF3 query-row and polymer-polymer bond controls passed\n";
 }
