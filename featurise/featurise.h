@@ -15,6 +15,7 @@
 #include <tuple>
 #include <vector>
 
+#include "helico_entities.h"
 #include "jsmath.h"
 #include "job.h"
 #include "ccd.h"
@@ -61,7 +62,7 @@ struct FeaturiseOptions {
   int translateConformers = 0; double conformerSeed = 0;   // 0 none, 1 Protenix U(-1, 1), 2 AF3 N(0, 1) (tables.h)
   bool declaredBondLeavingAtoms = false;          // opendde, protenix: the leaving group at each declared bond dropped   // opendde, protenix: each conformer moved by U(-1, 1)
   bool keepLigandLeavingAtoms = false;            // boltz2, intellifold2, chai1: a glycan ligand keeps its O1 (glycanO1Leaving)
-  int entityKey = 2;                              // what one entity's chains share: 0 their letters, 1 their kind too, 2 their modifications too
+  int entityKey = 2;                              // what one entity's chains share: 0 their letters, 1 their kind too, 2 their modifications too, 3 Helico
   bool dnaGapMsa = false;                         // openbind0: a DNA chain gap in every MSA row, DNA and ligand profiles zero
   bool modifiedLeavingAtEnds = false;             // openbind0: a modified residue's CCD leaving atoms at the chain ends too
   bool modifiedNucleotideKeepsOp3 = false;        // intellifold2, chai1: a modified nucleotide keeps its OP3 mid-chain
@@ -548,18 +549,31 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   std::vector<int> idAsym(residueCount), idEntity(residueCount), idSym(residueCount), withinChain(residueCount);
   {
     std::vector<std::string> entityKeys;
+    std::vector<std::string_view> proteinReps;
     std::map<int, int> copiesSeen;
     int residue = 0;
     for (size_t c = 0; c < chains.size(); ++c) {
       std::string key = o.entityKey > 0 ? kinds[c] + ":" : "";
+      bool nearMatch = o.entityKey == 3 && kinds[c] == "protein";
       for (size_t w = 0; w < chains[c].size(); ++w) {
         const Residue& r = residues[residue + w];
-        if (o.entityKey == 2 && r.modified && !r.modification.standard) key += "(" + r.modification.code + ")";
-        else key += chains[c][w];
+        if (o.entityKey >= 2 && r.modified && !r.modification.standard) {
+          key += "(" + r.modification.code + ")";
+          nearMatch = false;   // Helico's sequence API cannot represent modifications. Keep their exact identity.
+        } else key += chains[c][w];
       }
       int entity = -1;
-      for (size_t k = 0; k < entityKeys.size(); ++k) if (entityKeys[k] == key) entity = (int)k;
-      if (entity < 0) { entity = (int)entityKeys.size(); entityKeys.push_back(key); }
+      for (size_t k = 0; k < entityKeys.size(); ++k) {
+        if (entityKeys[k] == key || (nearMatch && !proteinReps[k].empty() && helicoSameEntity(proteinReps[k], chains[c]))) {
+          entity = (int)k;
+          break;
+        }
+      }
+      if (entity < 0) {
+        entity = (int)entityKeys.size();
+        entityKeys.push_back(key);
+        if (o.entityKey == 3) proteinReps.emplace_back(nearMatch ? std::string_view(chains[c]) : std::string_view{});
+      }
       int copy = copiesSeen[entity]++;
       for (size_t w = 0; w < chains[c].size(); ++w) {
         idAsym[residue] = (int)c; idEntity[residue] = entity; idSym[residue] = copy; withinChain[residue] = (int)w;
