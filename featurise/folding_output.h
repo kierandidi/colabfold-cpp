@@ -48,12 +48,23 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
   if (!sites.count("id") || sites.at("id").empty()) throw std::runtime_error("Native output has no atom IDs");
   std::set<std::string> ids;
   std::map<Endpoint, size_t> atoms;
+  std::map<std::pair<std::string, int>, int> nonpolyToNative;
+  std::map<std::string, int> nonpolyNext;
   for (size_t i = 0; i < sites.at("id").size(); ++i) {
-    if (!ids.insert(sites.at("id")[i]).second || !atoms.emplace(endpoint(sites, "", i), i).second)
+    const auto ep = endpoint(sites, "", i);
+    if (!ids.insert(sites.at("id")[i]).second || !atoms.emplace(ep, i).second)
       throw std::runtime_error("Duplicate predicted atom identity");
+    if (absent(at(sites, "label_seq_id", i))) {
+      const std::pair<std::string, int> key{std::get<0>(ep), std::get<1>(ep)};
+      if (!nonpolyToNative.count(key)) nonpolyToNative[key] = ++nonpolyNext[key.first];
+    }
     for (const auto* axis : {"Cartn_x", "Cartn_y", "Cartn_z"})
       if (!std::isfinite(jsNumberOf(at(sites, axis, i)))) throw std::runtime_error("Native output has missing/nonfinite coordinates");
   }
+  auto nativeEndpoint = [&](const Endpoint& ep) -> Endpoint {
+    auto it = nonpolyToNative.find({std::get<0>(ep), std::get<1>(ep)});
+    return it == nonpolyToNative.end() ? ep : Endpoint{std::get<0>(ep), it->second, std::get<2>(ep)};
+  };
   std::map<Edge, std::pair<std::string,std::string>> declared;
   if (const auto* pairs = job.get("bondedAtomPairs"); !Json::absent(pairs)) {
     const auto *types = job.get("bondedAtomTypes"), *orders = job.get("bondedAtomOrders");
@@ -96,9 +107,11 @@ inline void publishCif(Block& predicted, const Json& job, const std::map<std::st
       const auto a = endpoint(links, "ptnr1_", i), b = endpoint(links, "ptnr2_", i);
       if (!atoms.count(a) || !atoms.count(b)) throw std::runtime_error("Emitted bond refers to absent atoms");
       auto it = declared.find(edge(a,b));
+      if (it == declared.end()) it = declared.find(edge(nativeEndpoint(a), nativeEndpoint(b)));
       if (it != declared.end()) {
         auto& type = links.at("conn_type_id")[i]; auto& order = links.at("pdbx_value_order")[i];
         const auto& [kind, expected] = it->second;
+        if (type == "covale" && kind == "metalc" && absent(order)) type = "metalc";
         if (type != kind && !(type == "disulf" && kind == "covale")) throw std::runtime_error("Predicted bond type conflicts with input");
         if (!absent(expected)) {
           std::string current = order;
@@ -274,12 +287,49 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
   size_t newCount = sites.at("id").size();
   std::map<Endpoint, size_t> destination;
   for (size_t i = 0; i < newCount; ++i) destination.emplace(endpoint(sites, "", i), i);
+  // Map authored ligand residue IDs (which may be != 1) to native 1..K positions
+  // when native output renumbers non-polymer chains sequentially.
+  std::map<std::string, size_t> ligandLengths;
+  if (const auto* seqs = job.get("sequences"); seqs && seqs->isArray()) {
+    for (const auto& entry : seqs->a) {
+      const auto& [kind, body] = entry.o.at(0);
+      if (kind != "ligand") continue;
+      const auto* codes = body.get("ccdCodes");
+      const size_t count = codes && codes->isArray() ? codes->a.size() : 1;
+      const auto* id = body.get("id");
+      const auto ids = id && id->isArray() ? id->a : std::vector<Json>{*id};
+      for (const auto& c : ids) ligandLengths[c.s] = count;
+    }
+  }
+  std::map<std::pair<std::string, int>, int> ligandResidueMap;
+  if (!ligandLengths.empty()) {
+    std::map<std::string, std::vector<int>> srcOrder;
+    for (size_t i = 0; i < oldCount; ++i) {
+      const auto key = endpoint(original, "", i);
+      const auto& ch = std::get<0>(key);
+      if (!ligandLengths.count(ch)) continue;
+      auto& order = srcOrder[ch];
+      if (std::find(order.begin(), order.end(), std::get<1>(key)) == order.end()) order.push_back(std::get<1>(key));
+    }
+    for (const auto& [ch, order] : srcOrder) {
+      if (order.size() != ligandLengths.at(ch)) continue;
+      for (size_t p = 0; p < order.size(); ++p) ligandResidueMap[{ch, order[p]}] = (int)p + 1;
+    }
+  }
   std::set<Endpoint> seen;
   std::vector<int> mapping(oldCount, -1);
   for (size_t i = 0; i < oldCount; ++i) {
     const auto key = endpoint(original, "", i);
     if (!seen.insert(key).second) throw std::runtime_error("Ambiguous source atom identity for annotation transport");
     auto found = destination.find(key);
+    if (found == destination.end()) {
+      auto alt = ligandResidueMap.find({std::get<0>(key), std::get<1>(key)});
+      if (alt != ligandResidueMap.end()) {
+        auto mapped = destination.find({std::get<0>(key), alt->second, std::get<2>(key)});
+        if (mapped != destination.end() && at(sites, "label_comp_id", mapped->second) == at(original, "label_comp_id", i))
+          found = mapped;
+      }
+    }
     const auto carbon = destination.find({std::get<0>(key), std::get<1>(key), "C"});
     if (found != destination.end()) mapping[i] = (int)found->second;
     else if (optionalTerminalOxt(source, i, job, sourceAtoms, sourceBonds) && carbon != destination.end() &&
