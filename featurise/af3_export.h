@@ -1020,8 +1020,11 @@ inline Af3Export exportAf3(const Args& args) {
   // AlphaFold 3's query-only alignment (alphafold3/model/features.py:510-572): every chain's unpaired MSA is its query,
   // and so is its "paired" one; a monomer or homomer keeps both (no deduplication without pairing), a heteromer pairs
   // and deduplicate_unpaired_sequences drops the unpaired copy - one row - and a ligand-only job has its gap row alone
-  const bool af3Family = (D.base.empty() ? D.name : D.base) == "alphafold3";
-  o.duplicateQueryRow = D.dedupeSelfMsa == 0 && (!af3Family || (!sequence.empty() && proteinSeqs.size() <= 1));
+  // Protenix v2.0.0 FeatureAssemblyLine also keeps the paired and unpaired
+  // queries until cleanup_unpaired_features runs for distinct proteins.
+  const auto& base = D.base.empty() ? D.name : D.base;
+  const bool pairDistinct = base == "alphafold3" || base == "protenix2";
+  o.duplicateQueryRow = D.dedupeSelfMsa == 0 && (!pairDistinct || (!sequence.empty() && proteinSeqs.size() <= 1));
   o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
   for (auto& k : msaColumnKinds) if (k != "protein") o.msaCoversNucleic = true;
@@ -1197,6 +1200,7 @@ inline Af3Export exportAf3(const Args& args) {
       chai1ConstraintFeatures(t, request.constraints, batch.tokenDistanceRestraint, batch.tokenPairPocketRestraint);
     }
   }
+  if (D.name == "protenix2") protenixMsaDnaUnknown(batch);
   if (D.unknownMasked) clearUnknownMsa(batch, unknownMaskedTokens(batch));   // (after every family's own MSA rows)
   // helico (msaFree): trained with no alignment by any route - the port skips the MSA module, and s_inputs' profile and
   // deletion mean are zero whatever the job's alignment held (Helico's model/features.py build_s_inputs, use_msa=False)

@@ -62,6 +62,17 @@ class Af3BondPolicyTest(unittest.TestCase):
         matrix = struct.unpack('<' + 'f' * (len(data) // 4), data)
         self.assertEqual(matrix, (0, expected, expected, 0))
 
+    def test_protenix_query_rows(self):
+        from folding_input_test import request as single_chain
+        features = self.export(single_chain(), 'protenix2')
+        self.assertEqual(features['batch.sequences'], ('m', ('2',)))
+        rows = integers(features, 'batch.msaPacked')
+        self.assertEqual(rows[:2], rows[2:])
+        self.assertEqual([value & 255 for value in rows], [0, 7, 0, 7])
+        self.assertTrue(all(value & (1 << 16) for value in rows))
+        # Helico shares the base dialect and has no MSA stack.
+        self.assertEqual(self.export(single_chain(), 'helico')['batch.sequences'], ('m', ('1',)))
+
     def test_annotated_glycans_keep_reducing_end_oxygen(self):
         for topology in (False, True):
             for acceptor in (None, 'O1', 'C1', 'O4', 'O6'):
