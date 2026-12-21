@@ -111,13 +111,16 @@ class Af3BondPolicyTest(unittest.TestCase):
                             self.assertTrue(any(actual[key][1]))
 
     def test_intellifold_connections_and_implicit_backbone(self):
-        for topology in (False, True):
-            with self.subTest(topology=topology):
-                self.edge(self.export(request(topology=topology), 'intellifold2'), int(topology))
-                canonical = request(atoms=('C', 'N'), topology=topology)
-                self.edge(self.export(canonical, 'intellifold2'), 0)
-                canonical['modelResidueNumbering']['A'] = [1, 5]
-                self.edge(self.export(canonical, 'intellifold2'), int(topology))
+        for topology, reverse in itertools.product((False, True), repeat=2):
+            for atoms, positions, expected in (
+                    (('SG', 'SG'), (1, 2), 1),
+                    (('C', 'N'), (1, 2), int(not topology)),
+                    (('C', 'N'), (1, 5), 1)):
+                with self.subTest(topology=topology, reverse=reverse, atoms=atoms, positions=positions):
+                    job = request(atoms=atoms, positions=positions, topology=topology)
+                    if reverse:
+                        job['bondedAtomPairs'][0].reverse()
+                    self.edge(self.export(job, 'intellifold2'), expected)
 
     def test_openbind_atomizes_only_annotated_nonbackbone_links(self):
         plain = self.export(request(), 'openbind0')
