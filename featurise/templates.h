@@ -698,7 +698,8 @@ inline void pseudoBeta(const std::vector<int>& aatype, const std::vector<float>&
 struct Geometry { std::vector<int> bin; int bins = 39; std::vector<float> pseudoBetaMask2d, unitVector, backboneMask2d; };
 
 // templateGeometry (dense): each pair's distogram bin (-1 for none), masks and unit vector; chai's own distogram
-inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>& multichain, int tokens, bool chai) {
+inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>& multichain, int tokens, bool chai,
+                                 bool intellifold = false) {
   const int DGRAM_BINS = 39;
   const double DGRAM_MIN = 3.25, DGRAM_MAX = 50.75;
   std::vector<float> positions((size_t)tokens * NUM_DENSE * 3);
@@ -709,6 +710,9 @@ inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>
   std::vector<float> beta, betaMask;
   pseudoBeta(t.aatype, positions, t.atomMask, tokens, beta, betaMask);
   // backboneFrames
+  // IntelliFold 2.0.4 TemplateFeatures.compute_template_unit_vector adds
+  // epsilon after each norm, including the two frame axes.
+  const double frameEpsilon = intellifold ? 1e-6 : 0.;
   std::vector<float> rot((size_t)tokens * 9), trans((size_t)tokens * 3), frameMask(tokens);
   for (int token = 0; token < tokens; ++token) {
     auto bb = backboneSlots(t.aatype[token]);
@@ -719,12 +723,12 @@ inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>
     for (int x = 0; x < 3; ++x) trans[token * 3 + x] = (float)at(b, x);
     double e1[3] = {at(c, 0) - at(b, 0), at(c, 1) - at(b, 1), at(c, 2) - at(b, 2)};
     double v2[3] = {at(a, 0) - at(b, 0), at(a, 1) - at(b, 1), at(a, 2) - at(b, 2)};
-    double n1 = jsmath::hypot(e1[0], e1[1], e1[2]);
+    double n1 = jsmath::hypot(e1[0], e1[1], e1[2]) + frameEpsilon;
     if (n1 == 0 || std::isnan(n1)) n1 = 1;
     for (double& v : e1) v /= n1;
     double dot = e1[0] * v2[0] + e1[1] * v2[1] + e1[2] * v2[2];
     double e2[3] = {v2[0] - dot * e1[0], v2[1] - dot * e1[1], v2[2] - dot * e1[2]};
-    double n2 = jsmath::hypot(e2[0], e2[1], e2[2]);
+    double n2 = jsmath::hypot(e2[0], e2[1], e2[2]) + frameEpsilon;
     if (n2 == 0 || std::isnan(n2)) n2 = 1;
     for (double& v : e2) v /= n2;
     double e3[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
@@ -747,7 +751,8 @@ inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>
       double x = (double)rot[row] * dx + (double)rot[row + 3] * dy + (double)rot[row + 6] * dz;
       double y = (double)rot[row + 1] * dx + (double)rot[row + 4] * dy + (double)rot[row + 7] * dz;
       double z = (double)rot[row + 2] * dx + (double)rot[row + 5] * dy + (double)rot[row + 8] * dz;
-      double norm = std::max(std::sqrt(x * x + y * y + z * z), 1e-6);
+      double length = std::sqrt(x * x + y * y + z * z);
+      double norm = intellifold ? length + frameEpsilon : std::max(length, 1e-6);
       g.unitVector[pair * 3] = (float)((x / norm) * backbone);
       g.unitVector[pair * 3 + 1] = (float)((y / norm) * backbone);
       g.unitVector[pair * 3 + 2] = (float)((z / norm) * backbone);
