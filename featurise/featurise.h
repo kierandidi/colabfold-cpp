@@ -42,6 +42,7 @@ struct FeaturiseOptions {
   std::vector<DeclaredBond> bonds;
   std::vector<bool> topologyCovalentBonds;         // explicit covalent/disulfide bonds from annotated structure topology
   std::vector<bool> topologySingleBonds;          // canonical backbone exceptions require single order
+  std::vector<size_t> af3DoubleLinks;           // indices of annotated AF3 double bonds
   bool annotated = false;
   bool annotatedPolymerBonds = false;             // AF3/IntelliFold: retain non-implicit annotated polymer links
   bool atomizedTopologyBonds = false;             // OpenBind annotated graph: both endpoints must be atomized
@@ -280,6 +281,32 @@ inline std::vector<std::set<int>> declaredLigandLeavingAtoms(int chainCount, con
   }
   return out;
 }
+// An explicit double link may replace a terminal CCD atom. Keep the
+// reference graph intact and remove only a unique matching leaving atom
+// from the linked copy's model layout. A single bond or an unflagged atom
+// gives no evidence for this substitution.
+inline int doubleLinkLeavingAtom(const Component& ligand, int residue, const std::string& atom) {
+  int start = 0, end = (int)ligand.atoms.size();
+  if (!ligand.residues.empty()) {
+    if (residue < 1 || residue > (int)ligand.residues.size()) return -1;
+    const auto& part = ligand.residues[residue - 1];
+    start = part.from;
+    end = part.from + part.count;
+  }
+  int found = -1;
+  for (const auto& bond : ligand.bonds) {
+    if (bond.order != 2 || bond.from < start || bond.from >= end || bond.to < start || bond.to >= end) continue;
+    int other = ligand.atoms[bond.from].name == atom ? bond.to : ligand.atoms[bond.to].name == atom ? bond.from : -1;
+    if (other < 0 || !ligand.atoms[other].leaving) continue;
+    if (std::count_if(ligand.bonds.begin(), ligand.bonds.end(), [&](const CompBond& b) {
+          return b.from == other || b.to == other;
+        }) != 1) continue;
+    if (found >= 0) throw std::runtime_error("Ambiguous CCD leaving atom at double link to " + atom);
+    found = other;
+  }
+  return found;
+}
+
 // Ordinary JSON keeps AF3's O1 rule; authored glycans lose O1 only at a linked anomeric C1.
 inline std::vector<Component> glycanO1Leaving(int chainCount, const std::vector<Component>& ligands, const FeaturiseOptions& o) {
   std::vector<BondEnd> bonded;
@@ -411,8 +438,17 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   const std::vector<Component> leftLigands = o.declaredBondLeavingAtoms ? declaredBondLeaving(chains, kinds, o, terminalDropped)
                                                                         : std::vector<Component>{};
   // (and AF3's own rule after it: a glycan residue's O1 goes unless it is bonded)
-  const std::vector<Component> ligands = o.keepLigandLeavingAtoms ? (o.declaredBondLeavingAtoms ? leftLigands : o.ligands)
+  std::vector<Component> ligands = o.keepLigandLeavingAtoms ? (o.declaredBondLeavingAtoms ? leftLigands : o.ligands)
                                                                   : glycanO1Leaving((int)chains.size(), o.declaredBondLeavingAtoms ? leftLigands : o.ligands, o);
+  for (size_t i : o.af3DoubleLinks) {
+    const auto& bond = o.bonds.at(i);
+    for (const BondEnd* end : {&bond.from, &bond.to}) {
+      const int li = end->asym - (int)chains.size();
+      if (li < 0 || li >= (int)ligands.size() || !end->hasAtom) continue;
+      int drop = doubleLinkLeavingAtom(ligands[li], end->residue, end->atom);
+      if (drop >= 0) ligands[li] = withoutAtoms(ligands[li], {drop});
+    }
+  }
   int ligandTokens = 0;
   // protenix and OpenDDE tokenise a ligand that is a standard amino acid as that residue, one token. A bonded one stays
   // atomised here: one token cannot say which atom the bond is on, and the bond comes apart

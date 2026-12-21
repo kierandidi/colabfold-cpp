@@ -513,6 +513,15 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
           residues[r].chain + ":" + std::to_string(residues[r].author) + ": they collapse onto one token bond");
     Json pair = array();
     for (int atom : {b.u, b.v}) {
+      const auto& residue = residues[atomResidue[atom]];
+      if ((model == "alphafold3" || model == "af3") && b.type == 2 && residue.kind == "ligand") {
+        const auto component = components.get(residue.code);
+        int drop = doubleLinkLeavingAtom(component, 1, atoms.atomName[atom]);
+        if (drop >= 0) for (int site : residue.atoms)
+          if (atoms.atomName[site] == component.atoms[drop].name)
+            throw std::runtime_error("Double link conflicts with explicit leaving atom " +
+                                     residue.chain + ":" + std::to_string(residue.author) + ":" + atoms.atomName[site]);
+      }
       Json end = array(); end.a = {value(atoms.chainId[atom]), number(position[atomResidue[atom]]), value(atoms.atomName[atom])};
       pair.a.push_back(end);
     }

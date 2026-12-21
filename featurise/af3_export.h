@@ -611,6 +611,7 @@ inline Af3Export exportAf3(const Args& args) {
   Expanded request;
   std::optional<HelicoContacts> helicoContacts;
   std::vector<bool> topologyCovalentBonds, topologySingleBonds;
+  std::vector<size_t> af3DoubleLinks;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
   components.rdkitBonds = D.rdkitCcdBonds;
@@ -653,6 +654,8 @@ inline Af3Export exportAf3(const Args& args) {
           for (size_t i = 0; i < count; ++i) {
             topologyCovalentBonds[i] = Json::absent(types) || (types->a[i].isString() &&
                 (types->a[i].s == "covale" || types->a[i].s == "disulf"));
+            if (topologyCovalentBonds[i] && !Json::absent(orders) && orders->a[i].s == "doub" &&
+                familyBase(familyName) == "alphafold3") af3DoubleLinks.push_back(i);
             topologySingleBonds[i] = Json::absent(orders) || (orders->a[i].isString() && orders->a[i].s == "sing");
           }
         }
@@ -991,6 +994,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.annotated = annotated;
   o.topologyCovalentBonds = topologyCovalentBonds;
   o.topologySingleBonds = topologySingleBonds;
+  o.af3DoubleLinks = af3DoubleLinks;
   o.annotatedPolymerBonds = annotatedPolicy(familyBase(familyName)).polymerLinks;
   o.rawLastConformer = D.rawLastConformer; o.declaredPolymerBonds = D.declaredPolymerBonds;
   const auto numbering = readResidueNumbering(args);
