@@ -80,5 +80,26 @@ int main() {
   crosslink("S:S", {{0, 1, modified("SEP")}, {1, 1, modified("SEP")}},
             {{0, 1, true, "N"}, {1, 1, true, "N"}}, 0, 2, true);
   crosslink("S", {{0, 1, modified("SEP")}}, {{0, 1, true, "N"}, {0, 1, true, "C"}}, 0, 1, false);
+  // Metadata from the RET component in the annotated matrix. Observed
+  // atom sites and declared endpoints both protect O1 from displacement.
+  Component ret;
+  ret.code = "RET";
+  ret.atoms.resize(2);
+  ret.atoms[0].name = "C15";
+  ret.atoms[1].name = "O1";
+  ret.atoms[1].leaving = true;
+  ret.bonds = {{0, 1, 2}};
+  assert(doubleLinkLeavingAtom(ret, 1, "C15", {"C15"}) == 1);
+  try {
+    doubleLinkLeavingAtom(ret, 1, "C15", {"C15", "O1"});
+    assert(false);
+  } catch (const std::runtime_error& e) {
+    assert(std::string(e.what()).find("explicit leaving atom O1") != std::string::npos);
+  }
+  ret.atoms[1].leaving = false;
+  assert(doubleLinkLeavingAtom(ret, 1, "C15", {}) == -1);
+  ret.atoms[1].leaving = true;
+  ret.bonds[0].order = 1;
+  assert(doubleLinkLeavingAtom(ret, 1, "C15", {}) == -1);
   std::cout << "AF3 query-row and polymer-polymer bond controls passed\n";
 }

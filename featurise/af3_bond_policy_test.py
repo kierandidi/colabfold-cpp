@@ -102,6 +102,18 @@ class Af3BondPolicyTest(unittest.TestCase):
             ordinary = {k: v for k, v in job.items() if k != "_bondsAreTopology"}
             regular = self.export(ordinary, "alphafold3")
             self.assertEqual(integers(regular, "batch.asymId").count(2), 21)
+            single = copy.deepcopy(job)
+            single['bondedAtomOrders'][job['bondedAtomOrders'].index("doub")] = "sing"
+            self.assertEqual(integers(self.export(single, "alphafold3"), "batch.asymId").count(2), 21)
+            if ccd:
+                named = {k: v for k, v in job.items() if k != "userCCD"}
+                self.assertEqual(integers(self.export(named, "alphafold3"), "batch.asymId").count(2), 20)
+            # Contradictory metadata must fail before an endpoint is removed.
+            conflict = copy.deepcopy(job)
+            conflict["bondedAtomPairs"].append([["P", 1, "O1"], ["A", 4, "NZ"]])
+            conflict["bondedAtomOrders"].append("sing")
+            conflict["bondedAtomTypes"].append("covale")
+            self.export(conflict, "alphafold3", error="explicit leaving atom O1")
             for reverse in (False, True):
                 with self.subTest(case=case, reverse=reverse):
                     if reverse:

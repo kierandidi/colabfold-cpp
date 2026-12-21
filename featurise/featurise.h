@@ -285,7 +285,8 @@ inline std::vector<std::set<int>> declaredLigandLeavingAtoms(int chainCount, con
 // reference graph intact and remove only a unique matching leaving atom
 // from the linked copy's model layout. A single bond or an unflagged atom
 // gives no evidence for this substitution.
-inline int doubleLinkLeavingAtom(const Component& ligand, int residue, const std::string& atom) {
+inline int doubleLinkLeavingAtom(const Component& ligand, int residue, const std::string& atom,
+                                 const std::set<std::string>& protectedNames) {
   int start = 0, end = (int)ligand.atoms.size();
   if (!ligand.residues.empty()) {
     if (residue < 1 || residue > (int)ligand.residues.size()) return -1;
@@ -304,6 +305,9 @@ inline int doubleLinkLeavingAtom(const Component& ligand, int residue, const std
     if (found >= 0) throw std::runtime_error("Ambiguous CCD leaving atom at double link to " + atom);
     found = other;
   }
+  if (found >= 0 && protectedNames.count(ligand.atoms[found].name))
+    throw std::runtime_error("Double link conflicts with explicit leaving atom " +
+                             ligand.atoms[found].name + " at " + atom);
   return found;
 }
 
@@ -445,7 +449,15 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (const BondEnd* end : {&bond.from, &bond.to}) {
       const int li = end->asym - (int)chains.size();
       if (li < 0 || li >= (int)ligands.size() || !end->hasAtom) continue;
-      int drop = doubleLinkLeavingAtom(ligands[li], end->residue, end->atom);
+      // A prepared request has no atom-site list. Every other declared
+      // endpoint remains authoritative even in that representation.
+      std::set<std::string> linked;
+      for (const auto& edge : o.bonds)
+        for (const BondEnd* other : {&edge.from, &edge.to})
+          if (other->hasAtom && other->asym == end->asym &&
+              (ligands[li].residues.size() <= 1 || other->residue == end->residue))
+            linked.insert(other->atom);
+      int drop = doubleLinkLeavingAtom(ligands[li], end->residue, end->atom, linked);
       if (drop >= 0) ligands[li] = withoutAtoms(ligands[li], {drop});
     }
   }
