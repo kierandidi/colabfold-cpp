@@ -1005,8 +1005,10 @@ inline Af3Export exportAf3(const Args& args) {
   { // the Protenix lineage's CCD restype and CCD-ligand caps (featurise.h ccdRestype, isCcdLigandEnd)
     o.ccdRestype = D.ccdRestype;
     o.ccdLigandBackboneBonds = familyFor(familyBase(familyName)).ccdRestype;  // Helico keeps caps despite unknown restypes.
-    o.typedQueryRow = o.ccdRestype && !D.unknownMasked;   // (this and the next: not checked against OpenDDE 2.0.0)
-    o.ccdLigandRestype = o.typedQueryRow && args.option("template-slots").empty();   // (--template-slots: a training entry)
+    o.typedQueryRow = o.ccdRestype && !D.unknownMasked;
+    // Both OpenDDE releases read ligand identity from the CCD. The v2 mask
+    // only concerns unknown polymer residues (e.g. a ligand A3P is RNA A).
+    o.ccdLigandRestype = o.ccdRestype && args.option("template-slots").empty();   // (--template-slots: a training entry)
   }
   o.unresolvedLeavingAtoms = D.unresolvedLeavingAtoms; o.ligandMsaUnk = D.ligandMsaUnk;
   o.atomizeLigandBonded = D.atomizeLigandBonded; o.declaredBondCharge = D.declaredBondCharge;
@@ -1201,6 +1203,16 @@ inline Af3Export exportAf3(const Args& args) {
     }
   }
   if (D.name == "protenix2") protenixMsaDnaUnknown(batch);
+  // OpenDDE's make_dummy_feature copies the final restype into both the
+  // query and profile, including ligands. Real alignments use the MSA pool.
+  if (familyBase(familyName) == "opendde" && !alignment.present && args.option("template-slots").empty()) {
+    for (int t = 0; t < batch.tokens; ++t) {
+      batch.msa[t] = batch.aatype[t];
+      auto row = batch.profile.begin() + (size_t)t * RESTYPES;
+      std::fill_n(row, RESTYPES, 0.f);
+      row[batch.aatype[t]] = 1.f;
+    }
+  }
   if (D.unknownMasked) clearUnknownMsa(batch, unknownMaskedTokens(batch));   // (after every family's own MSA rows)
   // helico (msaFree): trained with no alignment by any route - the port skips the MSA module, and s_inputs' profile and
   // deletion mean are zero whatever the job's alignment held (Helico's model/features.py build_s_inputs, use_msa=False)

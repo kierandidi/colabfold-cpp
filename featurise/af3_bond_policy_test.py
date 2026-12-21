@@ -56,6 +56,32 @@ class Af3BondPolicyTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return entries(path)
 
+    @unittest.skipUnless(os.environ.get("ATOMWORKS_CASES"), "requires the public AtomWorks matrix")
+    def test_opendde_single_sequence_ccd_ligands(self):
+        # Stock OpenDDE 1.1.0 and 2.0.0 with use_msa=false use the CCD type
+        # in restype, the single query row and its profile. The three A3P
+        # ligands in 4NDZ each contribute 27 adenine tokens (AF3 class 22).
+        source = Path(os.environ["ATOMWORKS_CASES"]) / "4ndz.cif"
+        for family in ("opendde", "opendde_v2"):
+            with self.subTest(family=family):
+                prepared = self.root / family
+                args = [str(BINARY), "prepare-input", f"--input={source}",
+                        f"--out={prepared}", f"--family={family}"]
+                if ccd := os.environ.get("LOCALFOLD_TEST_CCD"):
+                    args.append(f"--ccd={ccd}")
+                subprocess.run(args, check=True, capture_output=True, text=True)
+                job = json.loads((prepared / "job.json").read_text())
+                features = self.export(job, family)
+                types = integers(features, "batch.aatype")
+                self.assertEqual(len(types), 1927)
+                self.assertEqual(types.count(22), 81)
+                self.assertEqual(integers(features, "batch.msaPacked"),
+                                 tuple((1 << 16) | value for value in types))
+                profile = features["batch.profile"][1]
+                one_hot = [struct.pack("<31f", *(int(k == value) for k in range(31)))
+                           for value in range(31)]
+                self.assertEqual(profile, b"".join(one_hot[value] for value in types))
+
     def edge(self, features, expected):
         kind, data = features.get('batch.bondMatrix', ('t', bytes(16)))
         self.assertEqual(kind, 't')
