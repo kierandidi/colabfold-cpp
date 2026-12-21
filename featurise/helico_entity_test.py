@@ -3,6 +3,7 @@ from difflib import SequenceMatcher
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -46,6 +47,26 @@ class HelicoEntityTest(unittest.TestCase):
         for prefix in ('batch.', 'batch.features.'):
             for field, expected in [('entityId', entities), ('symId', copies)]:
                 self.assertEqual(integers(features, prefix + field)[:len(expected)], tuple(expected))
+
+        return features
+
+    def test_helico_ideal_coordinates(self):
+        # Helico reads raw ideal coordinates and centers once after OXT
+        # removal. Differences between atoms must survive that translation.
+        features = self.export('linear_protein', 'helico')
+        names = integers(features, 'batch.refAtomNameChars')
+        spaces = integers(features, 'batch.refSpaceUid')
+        kind, raw = features['batch.refPos']
+        self.assertEqual(kind, 't')
+        coords = struct.unpack('<' + 'f' * (len(raw) // 4), raw)
+        atoms = {}
+        for i, residue in enumerate(spaces):
+            name = ''.join(chr(x + 32) for x in names[4*i:4*i+4]).strip()
+            if name:
+                atoms[residue, name] = coords[3*i:3*i+3]
+        # GLN and LYS ideal coordinates in the public fixture's _chem_comp_atom.
+        self.assertAlmostEqual(atoms[4, 'C'][1] - atoms[4, 'N'][1], .022 - (-.148), places=6)
+        self.assertAlmostEqual(atoms[7, 'CG'][2] - atoms[7, 'N'][2], .407 - .198, places=6)
 
     def test_helico_ragged_termini(self):
         # 5ocm A/F share an entity despite two missing residues. In 3wbm

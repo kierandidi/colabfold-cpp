@@ -1478,7 +1478,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       const std::string code = NAMES[b.aatype[t]];
       if (!standardComponentTexts().count(code)) continue;     // (UNK, N, DN, the gap: no entry, the shared conformer kept)
       auto it = entries.find(code);
-      if (it == entries.end()) it = entries.emplace(code, parseCcdComponent(standardComponentTexts().at(code))).first;
+      // Helico centers the retained atoms once, after removing leaving atoms.
+      // Rounding the full component first can change relative coordinates by 0.001 A.
+      if (it == entries.end())
+        it = entries.emplace(code, parseCcdComponent(standardComponentTexts().at(code), false, CcdCoordinates::RawIdeal)).first;
       for (int k = 0; k < DENSE; ++k) {
         const int flat = t * DENSE + k;
         if (b.refMask[flat] == 0) continue;
