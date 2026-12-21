@@ -1022,10 +1022,10 @@ inline Af3Export exportAf3(const Args& args) {
   // AlphaFold 3's query-only alignment (alphafold3/model/features.py:510-572): every chain's unpaired MSA is its query,
   // and so is its "paired" one; a monomer or homomer keeps both (no deduplication without pairing), a heteromer pairs
   // and deduplicate_unpaired_sequences drops the unpaired copy - one row - and a ligand-only job has its gap row alone
-  // Protenix v2.0.0 FeatureAssemblyLine also keeps the paired and unpaired
+  // Protenix v2.0.0 and Mol-1 keep the paired and unpaired
   // queries until cleanup_unpaired_features runs for distinct proteins.
   const auto& base = D.base.empty() ? D.name : D.base;
-  const bool pairDistinct = base == "alphafold3" || base == "protenix2";
+  const bool pairDistinct = base == "alphafold3" || base == "protenix2" || base == "mol1";
   o.duplicateQueryRow = D.dedupeSelfMsa == 0 && (!pairDistinct || (!sequence.empty() && proteinSeqs.size() <= 1));
   o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
@@ -1202,7 +1202,7 @@ inline Af3Export exportAf3(const Args& args) {
       chai1ConstraintFeatures(t, request.constraints, batch.tokenDistanceRestraint, batch.tokenPairPocketRestraint);
     }
   }
-  if (D.name == "protenix2") protenixMsaDnaUnknown(batch);
+  if (D.name == "protenix2" || D.name == "mol1") protenixMsaDnaUnknown(batch);
   // OpenDDE's make_dummy_feature copies the final restype into both the
   // query and profile, including ligands. Real alignments use the MSA pool.
   if (familyBase(familyName) == "opendde" && !alignment.present && args.option("template-slots").empty()) {

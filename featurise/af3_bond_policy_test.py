@@ -90,14 +90,36 @@ class Af3BondPolicyTest(unittest.TestCase):
 
     def test_protenix_query_rows(self):
         from folding_input_test import request as single_chain
-        features = self.export(single_chain(), 'protenix2')
-        self.assertEqual(features['batch.sequences'], ('m', ('2',)))
-        rows = integers(features, 'batch.msaPacked')
-        self.assertEqual(rows[:2], rows[2:])
-        self.assertEqual([value & 255 for value in rows], [0, 7, 0, 7])
-        self.assertTrue(all(value & (1 << 16) for value in rows))
+        for family in ('protenix2', 'mol1'):
+            with self.subTest(family=family):
+                features = self.export(single_chain(), family)
+                self.assertEqual(features['batch.sequences'], ('m', ('2',)))
+                rows = integers(features, 'batch.msaPacked')
+                self.assertEqual(rows[:2], rows[2:])
+                self.assertEqual([value & 255 for value in rows], [0, 7, 0, 7])
+                self.assertTrue(all(value & (1 << 16) for value in rows))
         # Helico shares the base dialect and has no MSA stack.
         self.assertEqual(self.export(single_chain(), 'helico')['batch.sequences'], ('m', ('1',)))
+
+    @unittest.skipUnless(os.environ.get("ATOMWORKS_CASES"), "requires the public AtomWorks matrix")
+    def test_protenix_modified_dna_msa(self):
+        # Mol-1 bfc01fa and Protenix v2.0.0 use the DNA unknown on all
+        # 21 tokens of 5HC at C:7, in both copies of the query.
+        source = Path(os.environ["ATOMWORKS_CASES"]) / "7psx.cif"
+        for family in ('protenix2', 'mol1'):
+            with self.subTest(family=family):
+                prepared = self.root / family
+                args = [str(BINARY), "prepare-input", f"--input={source}",
+                        f"--out={prepared}", f"--family={family}"]
+                if ccd := os.environ.get("LOCALFOLD_TEST_CCD"):
+                    args.append(f"--ccd={ccd}")
+                subprocess.run(args, check=True, capture_output=True, text=True)
+                features = self.export(json.loads((prepared / "job.json").read_text()), family)
+                rows = integers(features, 'batch.msaPacked')
+                self.assertEqual(len(rows), 2 * 118)
+                self.assertEqual(rows[:118], rows[118:])
+                self.assertEqual([i for i, v in enumerate(rows[:118]) if v & 255 == 31],
+                                 list(range(85, 106)))
 
     def test_annotated_glycans_keep_reducing_end_oxygen(self):
         for topology in (False, True):
