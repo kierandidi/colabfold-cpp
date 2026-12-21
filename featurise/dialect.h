@@ -114,7 +114,7 @@ inline FamilyFlags familyFlagsOf(const DialectRow& r) {
   f.centreRefConformers = flag(r, "centreRefConformers");
   f.paddedAtomKeys = flag(r, "paddedAtomKeys");
   f.qblockAtomKeys = flag(r, "qblockAtomKeys");
-  f.dropTerminalAtoms = code(r, "dropTerminalAtoms", {{"false", 0}, {"true", 1}, {"s:nucleic", 2}});
+  f.dropTerminalAtoms = code(r, "dropTerminalAtoms", {{"false", 0}, {"true", 1}, {"s:nucleic", 2}, {"s:protein", 3}});
   f.dedupeSelfMsa = code(r, "dedupeSelfMsa", {{"", -1}, {"false", 0}, {"true", 1}});
   f.atomizedElementNames = flag(r, "atomizedElementNames");
   f.atomizedUnknownRestype = code(r, "atomizedUnknownRestype",

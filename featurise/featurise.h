@@ -79,7 +79,7 @@ struct FeaturiseOptions {
   // RF3's training (atomworks' RandomAtomizeResidues; train-rf3 through af3-featurise --atomize)
   std::vector<std::pair<int, int>> atomize;
   bool modifiedTerminalLast = false;              // esmfold2: a modified residue keeps its leaving atoms only as the chain's last
-  int terminalAtoms = 0;                         // 0 the AF3 rule, 1 none (false), 2 a nucleotide's only ("nucleic")
+  int terminalAtoms = 0;                         // 0 the AF3 rule, 1 none (false), 2 a nucleotide's only ("nucleic"), 3 a protein's only ("protein")
   bool duplicateQueryRow = false, msaCoversNucleic = false;
   bool queryOnce = false;                         // dedupeSelfMsa true: an MSA that is all the query, one row (featurise.js)
   bool nativeNonproteinMsa = false;               // opendde, protenix: a ligand UNK in the MSA and profile, a nucleic chain's gap rows its query
@@ -525,8 +525,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       }
       char parent = r.modified && !o.typedQueryRow ? parentLetter(r.modification.parent, kinds[ci]) : 0;
       r.code = parent ? parent : chain[at];
-      r.terminal = (o.terminalAtoms == 1 || (o.terminalAtoms == 2 && protein) || dropsTerminal) ? false
-                 : (protein ? at == (int)chain.size() - 1 : at == 0);
+      const bool keepTerminal = o.terminalAtoms == 0 || o.terminalAtoms == (protein ? 3 : 2);
+      r.terminal = keepTerminal && !dropsTerminal && (protein ? at == (int)chain.size() - 1 : at == 0);
       r.tokens = !r.modified || o.modifiedAsOneToken ? 1 : (int)r.modification.atoms.size();
       residues.push_back(std::move(r));
       chainOfResidue.push_back(ci);
@@ -636,7 +636,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         for (auto& a : *atoms) if (std::string(a.name) == (purine ? "C4" : "C2")) { beta = &a; break; }
       }
       if (beta) pseudoBetaSlot[token] = beta->slot;
-      else if (!atoms->empty() && !(R.kind != "protein" && number == 1 && o.terminalAtoms == 1))
+      else if (!atoms->empty() && !(R.kind != "protein" && number == 1 && (o.terminalAtoms == 1 || o.terminalAtoms == 3)))
         pseudoBetaSlot[token] = (*atoms)[0].slot;      // (AF3's first held atom; masked at a dropped 5' OP3: featurise.js)
       for (int s = 0; s < DENSE; ++s) b.refSpaceUid[token * DENSE + s] = space;
       ++space; ++token;

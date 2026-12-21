@@ -68,6 +68,18 @@ class HelicoEntityTest(unittest.TestCase):
         self.assertAlmostEqual(atoms[4, 'C'][1] - atoms[4, 'N'][1], .022 - (-.148), places=6)
         self.assertAlmostEqual(atoms[7, 'CG'][2] - atoms[7, 'N'][2], .407 - .198, places=6)
 
+    def test_helico_standard_nucleotide_ends(self):
+        # data.py tokenize_sequences uses the non-leaving heavy atom mask
+        # for every nucleotide. Standard proteins retain their final OXT.
+        for case, protein_chains in [('3wbm', 4), ('7psx', 1)]:
+            with self.subTest(case=case):
+                features = self.export(case, 'helico')
+                chars = integers(features, 'batch.refAtomNameChars')
+                names = [''.join(chr(x + 32) for x in chars[i:i+4]).strip()
+                         for i in range(0, len(chars), 4)]
+                self.assertEqual(names.count('OXT'), protein_chains)
+                self.assertEqual(names.count('OP3'), 0)
+
     def test_helico_ragged_termini(self):
         # 5ocm A/F share an entity despite two missing residues. In 3wbm
         # chains A, B and C match, and D is below the cutoff.

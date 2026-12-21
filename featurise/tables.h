@@ -21,7 +21,7 @@ struct FamilyFlags {             // (dialect.h familyFlagsOf: each field from it
   std::string name;
   std::string base;                 // a variant's family (variants.h), else empty
   bool symmetriseBonds, centreRefConformers, paddedAtomKeys, qblockAtomKeys;
-  int dropTerminalAtoms;            // 0 keep, 1 drop (terminalAtoms: false), 2 the protein's only ("nucleic")
+  int dropTerminalAtoms;            // 0 keep, 1 drop (terminalAtoms: false), 2 drop protein ends ("nucleic"), 3 drop nucleotide ends ("protein")
   int dedupeSelfMsa;                // -1 undefined, 0 false (duplicate the query row), 1 true
   bool atomizedElementNames; int atomizedUnknownRestype;   // 0 false, 1 true (an amino acid's), 2 "nucleic" (a base's too), 3 "chai" (a base's 30)
   bool atomizedUnknownMsa;
