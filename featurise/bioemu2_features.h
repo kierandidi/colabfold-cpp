@@ -185,7 +185,7 @@ inline std::map<std::string, std::string> parseUserCcdBlocks(const std::string& 
   return out;
 }
 
-// a component's text: userCCD first, then the caller's dictionary (when it returns non-empty), then standard / crosslinkers
+// a component's text: userCCD first, then the standard table / crosslinkers, then the caller's dictionary
 using CcdReader = std::function<std::string(const std::string&)>;
 inline std::string componentText(const CcdReader& ccd, const std::string& code,
                                  const std::map<std::string, std::string>* userCcd = nullptr) {
@@ -194,15 +194,15 @@ inline std::string componentText(const CcdReader& ccd, const std::string& code,
     auto u = userCcd->find(key);
     if (u != userCcd->end()) return u->second;
   }
-  if (ccd) {
-    std::string text = ccd(key);
-    if (!text.empty()) return text;
-  }
   auto& standard = standardComponentTexts();
   auto it = standard.find(key);
   if (it != standard.end()) return it->second;
   // (a crosslinker's bridge is built in, as on the AF3 path: XL-<name> is no CCD entry)
   if (const std::string* bridge = crosslinkerComponent(key)) return *bridge;
+  if (ccd) {
+    std::string text = ccd(key);
+    if (!text.empty()) return text;
+  }
   throw std::runtime_error("BioEmu2: component " + code + " not found");
 }
 
@@ -364,7 +364,7 @@ inline void crosslinkChains(const Json* crosslinks, Job& job) {
 
 // bioemu2JobFromAf3Json
 inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3mGiven = false) {
-  validateTypedBonds(json);
+  validateTypedBonds(json, /*allowMetalc=*/true);
   Job job;
   auto text = [](const Json* v) { return Json::absent(v) ? std::string() : v->s; };
   const Json* sequences = json.get("sequences");
@@ -386,8 +386,12 @@ inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3
       c.id = cid;
       c.kind = kind;
       if (kind == "protein" || kind == "rna" || kind == "dna") {
+        if (const Json* cyc = e.get("cyclic"); cyc && cyc->kind == Json::Bool && cyc->b)
+          throw std::runtime_error("BioEmu2: cyclic chains are not supported");
         c.sequence = text(e.get("sequence"));
         if (kind == "protein") {
+          if (const Json* tmpls = e.get("templates"); tmpls && tmpls->isArray() && !tmpls->a.empty())
+            throw std::runtime_error("BioEmu2: chain " + cid + " has templates, but BioEmu2 has no template stack");
           if (!a3mGiven && !text(e.get("unpairedMsaPath")).empty())
             throw std::runtime_error("BioEmu2: unpairedMsaPath is not read - inline the alignment instead, or give it with --a3m");
           proteins.insert(c.sequence); pairedPath |= !text(e.get("pairedMsaPath")).empty();
@@ -433,6 +437,7 @@ inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3
   };
   if (!Json::absent(bonds))
     for (size_t i = 0; i < bonds->a.size(); ++i) {
+      if (!Json::absent(types) && types->a.at(i).s == "metalc") continue;
       auto end = [](const Json& p) { return AtomRef{p.a.at(0).s, (int)p.a.at(1).n, p.a.at(2).s}; };
       const AtomRef a = end(bonds->a[i].a.at(0)), b = end(bonds->a[i].a.at(1));
       const bool single = !Json::absent(orders) && orders->a.at(i).s == "sing" &&

@@ -61,6 +61,7 @@ struct FeaturiseOptions {
   bool esmfold2Conformers = false;                // esmfold2: on biohub's ccd.pkl Computed conformer, as-is
   int translateConformers = 0; double conformerSeed = 0;   // 0 none, 1 Protenix U(-1, 1), 2 AF3 N(0, 1) (tables.h)
   bool declaredBondLeavingAtoms = false;          // opendde, protenix: the leaving group at each declared bond dropped   // opendde, protenix: each conformer moved by U(-1, 1)
+  bool ligandAllLeavingWhenBonded = false;        // esmfold2: drop every heavy CCD leaving atom of any covalently bonded ligand chain
   bool keepLigandLeavingAtoms = false;            // boltz2, intellifold2, chai1: a glycan ligand keeps its O1 (glycanO1Leaving)
   int entityKey = 2;                              // what one entity's chains share: 0 their letters, 1 their kind too, 2 their modifications too, 3 Helico
   bool dnaGapMsa = false;                         // openbind0: a DNA chain gap in every MSA row, DNA and ligand profiles zero
@@ -343,7 +344,11 @@ inline std::vector<Component> declaredBondLeaving(const std::vector<std::string>
       const CompPart* part = l.residues.empty() ? &whole
         : (residue - 1 >= 0 && residue - 1 < (int)l.residues.size() ? &l.residues[residue - 1] : nullptr);
       if (!part) continue;
-      for (int k : leavingGroups(l, part->from, part->count, atom, n)) dropOf[li].insert(k);
+      if (o.ligandAllLeavingWhenBonded) {
+        for (int k = 0; k < (int)l.atoms.size(); ++k) if (l.atoms[k].leaving) dropOf[li].insert(k);
+      } else {
+        for (int k : leavingGroups(l, part->from, part->count, atom, n)) dropOf[li].insert(k);
+      }
       continue;
     }
     const std::string kind = asym < (int)kinds.size() ? kinds[asym] : "protein";
@@ -445,12 +450,20 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   const std::vector<Component> ligands = o.keepLigandLeavingAtoms ? (o.declaredBondLeavingAtoms ? leftLigands : o.ligands)
                                                                   : glycanO1Leaving((int)chains.size(), o.declaredBondLeavingAtoms ? leftLigands : o.ligands, o, bonds);
   int ligandTokens = 0;
-  // protenix and OpenDDE tokenise a ligand that is a standard amino acid as that residue, one token. A bonded one stays
-  // atomised here: one token cannot say which atom the bond is on, and the bond comes apart
-  auto freeResidue = [&](size_t k) {
-    for (auto& bond : bonds) if (!bond.metalc && (bond.from.asym == (int)(chains.size() + k) || bond.to.asym == (int)(chains.size() + k))) return false;
-    return o.ccdLigandRestype && ccdRestype(ligands[k]) < UNK_AATYPE && parentLetter(ligands[k].code, "protein") && ligands[k].atoms.size() <= (size_t)DENSE;
+  // protenix and OpenDDE tokenise a ligand that is a standard amino acid or nucleotide as that residue, one token. A
+  // bonded one stays atomised here: one token cannot say which atom the bond is on, and the bond comes apart
+  auto freeResidueKind = [&](size_t k) -> std::string {
+    const Component& l = ligands[k];
+    if (!o.ccdLigandRestype || !l.residues.empty() || l.atoms.size() > (size_t)DENSE) return "";
+    for (auto& bond : bonds) if (!bond.metalc && (bond.from.asym == (int)(chains.size() + k) || bond.to.asym == (int)(chains.size() + k))) return "";
+    const int rt = ccdRestype(l);
+    if (rt == UNK_AATYPE || rt == 30) return "";
+    if (parentLetter(l.code, "protein")) return "protein";
+    if (l.code == "A" || l.code == "G" || l.code == "C" || l.code == "U") return "rna";
+    if (l.code == "DA" || l.code == "DG" || l.code == "DC" || l.code == "DT") return "dna";
+    return "";
   };
+  auto freeResidue = [&](size_t k) { return !freeResidueKind(k).empty(); };
   for (size_t k = 0; k < ligands.size(); ++k) ligandTokens += freeResidue(k) ? 1 : (int)ligands[k].atoms.size();
   auto parentAatype = [&](const std::string& kind, char code) {
     if (kind == "protein") return aatypeFor(code);
@@ -801,13 +814,17 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (size_t p = 0; p < parts.size(); ++p) uidOfPart.push_back(space++);
     if (oneToken) {
       const int t = ligandToken++;
+      const std::string fkind = freeResidueKind(index);
+      const std::string betaName = fkind == "protein"
+        ? (ligand.code == "GLY" ? "CA" : "CB")
+        : ((ligand.code == "A" || ligand.code == "G" || ligand.code == "DA" || ligand.code == "DG") ? "C4" : "C2");
       setToken(t, ccdRestype(ligand), 1, asym, polymerEntities + entity + 1, copy, -1);
       for (int k = 0; k < (int)ligand.atoms.size(); ++k) {
         const CompAtom& s = ligand.atoms[k];
         setAtom(t * DENSE + k, s.element, s.charge, s.x, s.y, s.z);
         writeAtomName(b.refAtomNameChars, t * DENSE + k, s.name, s.element, false);
         realAtoms.push_back(t * DENSE + k);
-        if (k == 0 || s.name == (ligand.code == "GLY" ? "CA" : "CB")) pseudoBetaSlot[t] = k;
+        if (k == 0 || s.name == betaName) pseudoBetaSlot[t] = k;
       }
       std::fill_n(b.refSpaceUid.begin() + t * DENSE, DENSE, uidOfPart[0]);
       continue;
@@ -819,7 +836,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       for (size_t p = 0; p < parts.size(); ++p)
         if ((int)atom >= parts[p].from && (int)atom < parts[p].from + parts[p].count) { part = (int)p; break; }
       b.aatype[t] = UNK_AATYPE; b.residueIndex[t] = part + 1; b.tokenIndex[t] = t + 1;
-      if (o.atomizedUnknownRestype == 4 && !ligand.smiles)   // (openbind0 types every token by its residue name: a free GLU's too)
+      if ((o.atomizedUnknownRestype == 4 || o.atomizeLigandBonded) && !ligand.smiles)   // (openbind0/rf3 type every token by its residue name: a free GLU/A/DA too)
         for (const char* kind : {"protein", "rna", "dna"})
           if (char letter = parentLetter(parts[part].code, kind)) b.aatype[t] = parentAatype(kind, letter);
       b.asymId[t] = asym; b.entityId[t] = polymerEntities + entity + 1; b.symId[t] = copy; b.seqMask[t] = 1;
@@ -1814,7 +1831,14 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     b.isDna[t] = kind == "dna"; b.isRna[t] = kind == "rna";
   }
   for (auto& s : b.ligandSpans) std::fill(b.isLigand.begin() + s.from, b.isLigand.begin() + s.from + s.count, 1);
-  for (size_t k = 0; k < ligands.size(); ++k) if (freeResidue(k)) b.isLigand[ligandStart[k]] = 0;   // (it has a residue's frame)
+  for (size_t k = 0; k < ligands.size(); ++k) {
+    const std::string fkind = freeResidueKind(k);
+    if (fkind.empty()) continue;
+    const int t = ligandStart[k];
+    b.isLigand[t] = 0;   // (it has a residue's frame)
+    if (fkind == "dna") b.isDna[t] = 1;
+    else if (fkind == "rna") b.isRna[t] = 1;
+  }
   for (auto& s : b.modifiedSpans) std::fill(b.isModified.begin() + s.from, b.isModified.begin() + s.from + s.count, 1);
   for (int r : chainOfResidue) b.chainOfResidue.push_back((float)r);
   // rf3's chiral centres: every CCD stereocentre, each residue's keys in token order as dense slots, a key naming an atom

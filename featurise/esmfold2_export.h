@@ -171,6 +171,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   o.declaredPolymerBonds = 1;        // (esm's compute_token_bonds adds every declared bond, polymer-polymer too)
   o.keepLigandLeavingAtoms = true;   // (featuriseForEsmfold2: an unbonded glycan keeps its O1)
   o.declaredBondLeavingAtoms = true; // (...and the leaving group at a declared bond goes)
+  o.ligandAllLeavingWhenBonded = true; // (prepare_input.py:523,694-696,754-768: drop every heavy CCD leaving atom of a covalently bonded ligand chain)
   o.modifiedTerminalLast = true;     // (a modified residue's leaving atoms kept only as the chain's last)
   o.atomizeMse = true;
   o.atomizedBackboneBonds = 3;       // (esm links an atomised amino acid to its neighbours, not an atomised nucleotide)

@@ -854,6 +854,94 @@ void testFix9Boltz2ConstraintSafety() {
   std::cout << "Fix 9 (boltz2ContactTable bounds check + multi-token Contact) passed\n";
 }
 
+// Fix 10: ESMFold2 ligandAllLeavingWhenBonded, DNA/RNA freeResidue, RF3 ligand aatype, BioEmu2 cyclic/templates/metalc.
+void testFix10FinalParityChecks() {
+  // 1. ligandAllLeavingWhenBonded: ESMFold2 strips ALL leaving atoms on a bonded ligand (even non-adjacent ones).
+  {
+    Component lig = parseCcdComponent(
+        "data_LGX\n_chem_comp.id LGX\n_chem_comp.type NON-POLYMER\n"
+        "loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n_chem_comp_atom.charge\n"
+        "_chem_comp_atom.pdbx_leaving_atom_flag\n"
+        "_chem_comp_atom.pdbx_model_Cartn_x_ideal\n_chem_comp_atom.pdbx_model_Cartn_y_ideal\n_chem_comp_atom.pdbx_model_Cartn_z_ideal\n"
+        "C1 C 0 N 0.0 0.0 0.0\nC2 C 0 N 1.5 0.0 0.0\nO1 O 0 Y 0.0 1.4 0.0\nO2 O 0 Y 2.9 0.0 0.0\n"
+        "loop_\n_chem_comp_bond.atom_id_1\n_chem_comp_bond.atom_id_2\n_chem_comp_bond.value_order\n"
+        "C1 C2 SING\nC1 O1 SING\nC2 O2 SING\n");
+    FeaturiseOptions o;
+    o.declaredBondLeavingAtoms = true;
+    o.ligands = {lig};
+    o.bonds.push_back({{0, 1, true, "CB"}, {1, 1, true, "C1"}});
+    // Default (Protenix): drops only O1 (adjacent to C1), keeps O2 -> 2 protein + 3 ligand = 5 tokens.
+    Batch px = featuriseProtein("AA", o);
+    assert(px.tokens == 5);
+    // ligandAllLeavingWhenBonded (ESMFold2): drops both O1 and O2 -> 2 protein + 2 ligand = 4 tokens.
+    o.ligandAllLeavingWhenBonded = true;
+    Batch ef2 = featuriseProtein("AA", o);
+    assert(ef2.tokens == 4);
+  }
+  // 2. DNA/RNA freeResidue under ccdLigandRestype: unbonded DA/A ligand becomes 1 nucleotide token.
+  {
+    Component rnaA = parseCcdComponent(
+        "data_A\n_chem_comp.id A\n_chem_comp.type 'RNA LINKING'\n_chem_comp.one_letter_code A\n"
+        "loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n_chem_comp_atom.charge\n"
+        "_chem_comp_atom.pdbx_model_Cartn_x_ideal\n_chem_comp_atom.pdbx_model_Cartn_y_ideal\n_chem_comp_atom.pdbx_model_Cartn_z_ideal\n"
+        "P P 0 0 0 0\nO5' O 0 1 0 0\nC1' C 0 2 0 0\n");
+    FeaturiseOptions o;
+    o.ccdRestype = true;
+    o.ccdLigandRestype = true;
+    o.ligands = {rnaA};
+    Batch b = featuriseProtein("AA", o);
+    assert(b.tokens == 3);
+    assert(b.isRna[2] == 1 && b.isLigand[2] == 0 && b.aatype[2] == 22);
+  }
+  // 3. RF3 ligand aatype: non-polymer ligand gets UNK(20), standard-residue ligand keeps its residue type.
+  {
+    Component lig = parseCcdComponent(
+        "data_LGR\n_chem_comp.id LGR\n_chem_comp.type NON-POLYMER\n"
+        "loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n_chem_comp_atom.charge\n"
+        "_chem_comp_atom.pdbx_model_Cartn_x_ideal\n_chem_comp_atom.pdbx_model_Cartn_y_ideal\n_chem_comp_atom.pdbx_model_Cartn_z_ideal\n"
+        "C1 C 0 0 0 0\n");
+    Component ala = parseCcdComponent(
+        "data_ALA\n_chem_comp.id ALA\n_chem_comp.type 'L-PEPTIDE LINKING'\n_chem_comp.one_letter_code A\n"
+        "loop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n_chem_comp_atom.charge\n"
+        "_chem_comp_atom.pdbx_model_Cartn_x_ideal\n_chem_comp_atom.pdbx_model_Cartn_y_ideal\n_chem_comp_atom.pdbx_model_Cartn_z_ideal\n"
+        "N N 0 0 0 0\nCA C 0 1 0 0\n");
+    FeaturiseOptions o;
+    o.atomizedUnknownRestype = 2;
+    o.atomizeLigandBonded = true;
+    o.ligands = {lig, ala};
+    Batch b = featuriseProtein("AA", o);
+    assert(b.tokens == 5);
+    assert(b.aatype[2] == 20);           // non-polymer -> UNK
+    assert(b.aatype[3] == 0 && b.aatype[4] == 0); // ALA ligand -> ALA(0)
+  }
+  // 4. BioEmu2 rejects cyclic chains and non-empty templates, and allows+skips metalc bonds.
+  {
+    bool threw = false;
+    try {
+      bioemu2::jobFromAf3Json(parseJson(
+          R"({"name":"c","modelSeeds":[1],"sequences":[{"protein":{"id":"A","sequence":"ACG","cyclic":true}}]})"));
+    } catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    threw = false;
+    try {
+      bioemu2::jobFromAf3Json(parseJson(
+          R"({"name":"t","modelSeeds":[1],"sequences":[{"protein":{"id":"A","sequence":"ACG","templates":[{"mmcif":"data_x\n"}]}}]})"));
+    } catch (const std::runtime_error&) { threw = true; }
+    assert(threw);
+
+    bioemu2::Job mj = bioemu2::jobFromAf3Json(parseJson(R"({
+      "name":"m","modelSeeds":[1],
+      "sequences":[{"protein":{"id":"A","sequence":"ACG"}},{"ligand":{"id":"Z","ccdCodes":["ZN"]}}],
+      "bondedAtomPairs":[[["A",2,"SG"],["Z",1,"ZN"]]],
+      "bondedAtomTypes":["metalc"],
+      "userCCD":"data_ZN\n_chem_comp.id ZN\n_chem_comp.type NON-POLYMER\nloop_\n_chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\nZN ZN\n"
+    })"));
+    assert(mj.bonds.empty());
+  }
+  std::cout << "Fix 10 (ligandAllLeavingWhenBonded, DNA/RNA freeResidue, RF3 ligand aatype, BioEmu2 guards) passed\n";
+}
+
 } // namespace
 
 int main() {
@@ -876,6 +964,7 @@ int main() {
   testFix7TemplatePolicy();
   testFix8ChainSorting();
   testFix9Boltz2ConstraintSafety();
-  std::cout << "All 19 Round-2 parity and safety regressions passed.\n";
+  testFix10FinalParityChecks();
+  std::cout << "All 20 Round-2 parity and safety regressions passed.\n";
   return 0;
 }
