@@ -30,7 +30,8 @@ struct Esmfold2Export { Entries entries; std::string pdb, components; std::vecto
 // Structural topology includes implicit polymer links. Only known single C-N
 // or O3'-P links between adjacent standard residues are implicit; public JSON bonds are
 // added covalent restraints. JSON endpoints always use sequence positions.
-inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, const Json& raw) {
+inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, const Json& raw,
+                                                       const std::map<int, std::vector<int>>& modelResidueNumbers = {}) {
   const Json& job = raw.isArray() ? raw.a.at(0) : raw;
   const Json* topology = job.get("_bondsAreTopology");
   if (topology && topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
@@ -47,6 +48,10 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
     for (const auto& m : request.modifications) if (m.chain == e.asym && m.position == e.residue) return true;
     return false;
   };
+  auto modelPos = [&](const BondEnd& e) {
+    auto it = modelResidueNumbers.find(e.asym + 1);
+    return it == modelResidueNumbers.end() ? e.residue : it->second.at(e.residue - 1);
+  };
   std::vector<DeclaredBond> retained;
   for (size_t i = 0; i < request.bonds.size(); ++i) {
     const auto& bond = request.bonds[i];
@@ -57,7 +62,7 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
       const auto &a = bond.from, &b = bond.to;
       if (isTopology && single && a.asym == b.asym && letter(a) && letter(b) && a.hasAtom && b.hasAtom &&
           implicitBackboneLink(request.chainKinds[a.asym], letter(a), letter(b), modified(a), modified(b),
-                               a.residue, a.atom, b.residue, b.atom)) continue;
+                               modelPos(a), a.atom, modelPos(b), b.atom)) continue;
     }
     retained.push_back(bond);
   }
@@ -96,6 +101,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   bool haveJob = false;
   double jobSeed = -1;       // the job's modelSeeds[0], recorded as job.seed (af3's): the port folds with it unless --seed
   std::vector<OptText> jobUnpaired, jobPaired;
+  const auto numbering = readResidueNumbering(args);
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     const std::string text = readFile(args.option("job"));
@@ -111,7 +117,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     checkConstraints(request.constraints, "esmfold2", "ESMFold2");
     for (auto& t : request.templates)
       if (t.second.kind == "upload") throw std::runtime_error("ESMFold2 takes no template; this job has one");
-    declaredBonds = esmfold2DeclaredBonds(request, parseJson(text));
+    declaredBonds = esmfold2DeclaredBonds(request, parseJson(text), numbering.model);
     haveJob = true;
     sequence = request.sequence;
     kinds.clear();
@@ -123,6 +129,12 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     if (const std::string base = esmfold2NoAlignmentCheckpoint(args.option("weights")); !base.empty())
       throw std::runtime_error(base + " folds from the sequence alone (it reads no alignment)");
   FeaturiseOptions o;
+  std::map<int, std::map<std::string, std::string>> smilesRenames;
+  auto canonicalSmilesLigand = [&](const std::string& smiles, const std::string& code) {
+    std::map<std::string, std::string> rename;
+    o.ligands.push_back(chem::canonicallyNamed(chem::smilesComponent(smiles, code), &rename));
+    smilesRenames[(int)o.ligands.size() - 1] = std::move(rename);
+  };
   if (haveJob) {
     for (auto& l : request.ligands) {
       if (l.kind == LigandRef::Code) o.ligands.push_back(components.get(l.code));
@@ -130,7 +142,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         std::vector<Component> parts;
         for (auto& c : l.codes) parts.push_back(components.get(c));
         o.ligands.push_back(ligandChain(parts));
-      } else o.ligands.push_back(chem::canonicallyNamed(chem::smilesComponent(l.smiles, l.code.empty() ? "LIG" : l.code)));   // (esm names a SMILES ligand by canonical rank)
+      } else canonicalSmilesLigand(l.smiles, l.code.empty() ? "LIG" : l.code);   // (esm names a SMILES ligand by canonical rank)
     }
     for (auto& m : request.modifications) o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
@@ -140,7 +152,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     for (auto& s : splitNonEmpty(args.option("smiles"), '|')) {
       size_t at = std::find(seen.begin(), seen.end(), s) - seen.begin();
       if (at == seen.size()) seen.push_back(s);
-      o.ligands.push_back(chem::canonicallyNamed(chem::smilesComponent(s, ligandName(at))));   // (esm names a SMILES ligand by canonical rank)
+      canonicalSmilesLigand(s, ligandName(at));   // (esm names a SMILES ligand by canonical rank)
     }
   }
   for (auto& spec : splitNonEmpty(args.option("modify"), ',')) {
@@ -148,7 +160,11 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
   if (!kinds.empty()) o.chainKinds = splitOn(kinds, ',');
-  if (haveJob) o.bonds = declaredBonds;
+  if (haveJob) {
+    o.bonds = declaredBonds;
+    remapSmilesBondAtoms(o.bonds, (int)splitNonEmpty(sequence, ':').size(), smilesRenames);
+  }
+  o.modelResidueNumbers = numbering.model;
   // featuriseForEsmfold2: AF3's featuriser with no terminal atoms, symmetric bonds and an atomised residue bonded in
   o.terminalAtoms = 1;
   o.symmetriseBonds = true;
@@ -160,7 +176,6 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   o.esmfold2Conformers = true;      // (every standard residue on biohub's ccd.pkl Computed conformer, raw)
   o.hasUnpairedFrom = false;
   Batch b = featuriseProtein(sequence, o);
-  const auto numbering = readResidueNumbering(args);
   const int T = b.tokens, dense = b.dense, CLASSES = 33, UNKNOWN = 22;
   const int MOL_PROTEIN = 0, MOL_DNA = 1, MOL_RNA = 2, MOL_NONPOLYMER = 3;
   std::vector<int> molType(T, 0);

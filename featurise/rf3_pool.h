@@ -177,7 +177,7 @@ inline std::vector<Rf3Msa> rf3JoinByTaxId(const std::vector<Rf3Msa>& msas) {
 inline bool applyRf3Msa(Batch& b, const std::vector<std::string>& sequences, const std::vector<std::string>& kinds,
                         const std::vector<std::string>& paired, const std::vector<std::string>& unpaired) {
   const int T = b.tokens;
-  std::vector<std::tuple<std::string, std::string, std::string>> keys;
+  std::vector<std::tuple<std::string, std::string, std::string, std::string>> keys;
   std::vector<Rf3Msa> entities;
   std::map<int, int> chainEntity;                     // fold chain -> entity
   for (size_t c = 0; c < sequences.size(); ++c) {
@@ -185,7 +185,7 @@ inline bool applyRf3Msa(Batch& b, const std::vector<std::string>& sequences, con
     if (kind != "protein" && kind != "rna") continue;
     const std::string pp = c < paired.size() ? paired[c] : "", up = c < unpaired.size() ? unpaired[c] : "";
     if (chaiFasta(pp).size() < 2 && chaiFasta(up).size() < 2) continue;
-    auto key = std::make_tuple(sequences[c], pp, up);
+    auto key = std::make_tuple(kind, sequences[c], pp, up);
     auto it = std::find(keys.begin(), keys.end(), key);
     if (it == keys.end()) { keys.push_back(key); entities.push_back(rf3EntityMsa(pp, up, sequences[c], kind == "rna")); it = keys.end() - 1; }
     chainEntity[(int)c] = (int)(it - keys.begin());

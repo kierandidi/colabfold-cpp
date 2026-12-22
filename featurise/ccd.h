@@ -46,7 +46,7 @@ struct CompGraph {
   std::vector<std::string> names, elements; std::vector<bool> leaving;
   std::vector<std::array<std::string, 3>> bonds;   // atom_id_1, atom_id_2, value_order (upper-cased)
 };
-struct CompPart { std::string code; int from, count; bool glycan = false; CompGraph graph; std::string type, oneLetter; };
+struct CompPart { std::string code; int from, count; bool glycan = false; CompGraph graph; std::string type, oneLetter; bool fromUserCcd = false; };
 struct Component {
   std::string code;
   std::vector<CompAtom> atoms;
@@ -60,6 +60,7 @@ struct Component {
   std::string oneLetter;           // _chem_comp.one_letter_code, "" for ? or absent
   CompGraph graph;
   bool standard = false;           // a standard residue rf3 atomises for its ligand bond (featurise.js)
+  bool fromUserCcd = false;        // overridden by job userCCD; skip stock conformer tables
 };
 
 inline std::string trimWs(const std::string& s) {
@@ -170,21 +171,52 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
   }
   return loop;
 }
-// text.match(/<key>\s+(\S+)/)?.[1]?.replace(/['"]/g, ""); "" when absent
+// Read a non-looped mmCIF tag's value, skipping # comments and ;...; multiline text blocks; "" when absent.
 inline std::string cifValue(const std::string& text, const std::string& key) {
-  size_t at = 0;
-  while ((at = text.find(key, at)) != std::string::npos) {
-    size_t i = at + key.size();
-    size_t ws = i;
-    while (i < text.size() && std::isspace((unsigned char)text[i])) ++i;
-    if (i > ws && i < text.size()) {
-      size_t j = i;
-      while (j < text.size() && !std::isspace((unsigned char)text[j])) ++j;
-      std::string v;
-      for (char c : text.substr(i, j - i)) if (c != '\'' && c != '"') v += c;
-      return v;
+  const auto lines = splitLines(text);
+  bool inSemi = false, inLoop = false;
+  for (size_t li = 0; li < lines.size(); ++li) {
+    const std::string& line = lines[li];
+    if (inSemi) {
+      if (!line.empty() && line[0] == ';') inSemi = false;
+      continue;
     }
-    at += 1;
+    if (!line.empty() && line[0] == ';') { inSemi = true; continue; }
+    std::string trimmed = trimWs(line);
+    if (trimmed.empty() || trimmed[0] == '#') continue;
+    const std::string keyword = upper(trimmed.substr(0, 5));
+    if (keyword == "LOOP_") { inLoop = true; continue; }
+    if (keyword == "DATA_") { inLoop = false; continue; }
+    if (trimmed[0] != '_') continue;
+    std::vector<std::string> fields;
+    for (auto& f : cifFields(trimmed)) {
+      if (f[0] == '#') break;
+      fields.push_back(f);
+    }
+    if (fields.empty()) continue;
+    if (fields.size() == 1 && inLoop) continue;
+    inLoop = false;
+    if (fields[0] != key) continue;
+    if (fields.size() >= 2) return stripQuotes(fields[1]);
+    for (size_t nj = li + 1; nj < lines.size(); ++nj) {
+      const std::string& next = lines[nj];
+      if (!next.empty() && next[0] == ';') {
+        std::string block = next.substr(1);
+        for (size_t nk = nj + 1; nk < lines.size(); ++nk) {
+          if (!lines[nk].empty() && lines[nk][0] == ';') break;
+          if (!block.empty()) block += '\n';
+          block += lines[nk];
+        }
+        return trimWs(block);
+      }
+      std::string nextTrimmed = trimWs(next);
+      if (nextTrimmed.empty() || nextTrimmed[0] == '#') continue;
+      const std::string nextKw = upper(nextTrimmed.substr(0, 5));
+      if (nextTrimmed[0] == '_' || nextKw == "LOOP_" || nextKw == "DATA_") break;
+      auto nextFields = cifFields(nextTrimmed);
+      if (!nextFields.empty() && nextFields[0][0] != '#') return stripQuotes(nextFields[0]);
+      break;
+    }
   }
   return "";
 }
@@ -308,26 +340,13 @@ inline Component parseCcdComponent(const std::string& text, bool annotated = fal
   }
   std::string letter = cifValue(text, "_chem_comp.one_letter_code");
   if (!letter.empty() && letter != "?" && letter != ".") c.oneLetter = upper(letter);
-  // a glycan by its dictionary type, /\bsaccharide\b/ on the lowercased value (quoted, usually)
-  const std::string key = "_chem_comp.type";
-  for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + 1)) {
-    size_t i = at + key.size(), ws = i;
-    while (i < text.size() && std::isspace((unsigned char)text[i])) ++i;
-    if (i == ws || i >= text.size()) continue;
-    std::string v;
-    size_t close = (text[i] == '"' || text[i] == '\'') ? text.find(text[i], i + 1) : std::string::npos;
-    if (close != std::string::npos) {
-      v = text.substr(i + 1, close - i - 1);
-    } else {   // (unquoted, or a quote never closed: the regex's \S+ arm)
-      size_t j = i;
-      while (j < text.size() && !std::isspace((unsigned char)text[j])) ++j;
-      v = text.substr(i, j - i);
-    }
+  // a glycan by its dictionary type, /\bsaccharide\b/ on the lowercased value
+  if (!type.empty()) {
+    std::string v = type;
     for (auto& ch : v) ch = (char)std::tolower((unsigned char)ch);
     auto word = [](char ch) { return std::isalnum((unsigned char)ch) || ch == '_'; };
     for (size_t s = v.find("saccharide"); s != std::string::npos; s = v.find("saccharide", s + 1))
       if ((s == 0 || !word(v[s - 1])) && (s + 10 >= v.size() || !word(v[s + 10]))) { c.glycan = true; break; }
-    break;
   }
   return c;
 }
@@ -338,7 +357,7 @@ inline Component ligandChain(const std::vector<Component>& components) {
   Component out;
   for (auto& comp : components) {
     int from = (int)out.atoms.size();
-    out.residues.push_back({comp.code, from, (int)comp.atoms.size(), comp.glycan, comp.graph, comp.type, comp.oneLetter});
+    out.residues.push_back({comp.code, from, (int)comp.atoms.size(), comp.glycan, comp.graph, comp.type, comp.oneLetter, comp.fromUserCcd});
     out.atoms.insert(out.atoms.end(), comp.atoms.begin(), comp.atoms.end());
     for (auto& b : comp.bonds) out.bonds.push_back({b.from + from, b.to + from, b.order});
     out.code += (out.code.empty() ? "" : "-") + comp.code;

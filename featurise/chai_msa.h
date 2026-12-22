@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "af3_extras.h"
 #include "featurise.h"
 #include "chai_pool.h"
 
@@ -138,9 +139,19 @@ inline bool applyChaiMsa(Batch& b, const std::vector<ChaiChain>& chains,
       std::vector<int> query = chaiTokenise(chains[c].sequence).tokens;
       for (auto& r : rows) if (r.tokens != query) { homologs[c] = 1; any = true; break; }
     } else {
-      // chai's single-sequence context: the sequence string (one letter a residue, modified or not) through the PROTEIN
-      // a3m tokeniser - a DNA A/C/G/T reads ALA/CYS/GLY/THR - as the query row, the query's database
-      rows.push_back(chaiTokenise(chains[c].sequence));
+      // chai's single-sequence context: the sequence string (one letter a residue; modified protein residues mapped
+      // through chai-lab's gemmi table, e.g. PCA -> E, unknown -> X) through the PROTEIN a3m tokeniser - a DNA
+      // A/C/G/T reads ALA/CYS/GLY/THR - as the query row, the query's database
+      std::string seq = chains[c].sequence;
+      if (chains[c].kind == "protein")
+        for (const auto& span : b.modifiedSpans) {
+          if (span.from < 0 || span.from >= tokens || b.asymId[span.from] != (int)c + 1) continue;
+          const int pos = b.residueIndex[span.from] - 1;
+          if (pos < 0 || pos >= (int)seq.size()) continue;
+          auto it = chaiEsmLetters().find(span.code);
+          seq[pos] = it == chaiEsmLetters().end() ? 'X' : it->second;
+        }
+      rows.push_back(chaiTokenise(seq));
       parsed.push_back({"", "query", ""});
     }
     m.depth = (int)rows.size();

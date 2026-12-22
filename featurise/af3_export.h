@@ -93,6 +93,7 @@ struct ComponentSource {
     for (size_t i = 0; i < starts.size(); ++i) {
       std::string block = text.substr(starts[i], (i + 1 < starts.size() ? starts[i + 1] : text.size()) - starts[i]);
       Component c = parseCcdComponent(block, annotated);
+      c.fromUserCcd = true;
       user[upper(c.code)] = c;
     }
   }
@@ -104,6 +105,20 @@ struct ComponentSource {
     return rdkitBonds ? chem::rdkitAromatic(c) : c;
   }
 };
+
+// Remap raw SMILES atom names on declared bond endpoints after canonicallyNamed renames heavy atoms.
+inline void remapSmilesBondAtoms(std::vector<DeclaredBond>& bonds, int chainCount,
+                                 const std::map<int, std::map<std::string, std::string>>& renames) {
+  if (renames.empty()) return;
+  auto remap = [&](BondEnd& end) {
+    if (!end.hasAtom || end.asym < chainCount) return;
+    auto ligand = renames.find(end.asym - chainCount);
+    if (ligand == renames.end()) return;
+    auto atom = ligand->second.find(end.atom);
+    if (atom != ligand->second.end()) end.atom = atom->second;
+  };
+  for (auto& bond : bonds) { remap(bond.from); remap(bond.to); }
+}
 
 // what follows a --template part's "@"
 inline int templateQueryChain(const std::string& text) {
@@ -858,13 +873,20 @@ inline Af3Export exportAf3(const Args& args) {
   const std::string binderChain = !args.option("affinity-binder").empty() ? args.option("affinity-binder") : args.option("affinity");
   const int binderLigand = familyName == "boltz2" && !binderChain.empty()
       ? affinityChainAsym(binderChain) - (int)splitNonEmpty(sequence, ':').size() - 1 : -1;
+  std::map<int, std::map<std::string, std::string>> smilesRenames;
   auto smilesLigand = [&](std::string smiles, const std::string& code) {
     if ((int)o.ligands.size() == binderLigand) {
       const std::string written = smiles;
       smiles = chem::standardisedSmiles(smiles);
       if (smiles != written) out.said.push_back("affinity: the binder standardised as Boltz-2 does, " + written + " -> " + smiles);
     }
-    o.ligands.push_back(D.canonicalSmilesNames ? chem::canonicallyNamed(chem::smilesComponent(smiles, code)) : chem::smilesComponent(smiles, code));
+    if (D.canonicalSmilesNames) {
+      std::map<std::string, std::string> rename;
+      o.ligands.push_back(chem::canonicallyNamed(chem::smilesComponent(smiles, code), &rename));
+      smilesRenames[(int)o.ligands.size() - 1] = std::move(rename);
+    } else {
+      o.ligands.push_back(chem::smilesComponent(smiles, code));
+    }
   };
   if (haveJob) {
     for (auto& l : request.ligands) {
@@ -882,6 +904,7 @@ inline Af3Export exportAf3(const Args& args) {
     for (size_t i = 0; i < request.chainKinds.size(); ++i) k += (i ? "," : "") + request.chainKinds[i];
     kinds = k;
     o.bonds = request.bonds;
+    remapSmilesBondAtoms(o.bonds, (int)splitNonEmpty(sequence, ':').size(), smilesRenames);
   }
   for (auto& code : splitNonEmpty(args.option("ligands"), ',')) o.ligands.push_back(components.get(code));
   if (!args.option("smiles").empty()) {

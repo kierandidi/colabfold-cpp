@@ -171,22 +171,75 @@ inline bool isLeavingAtomDonor(const std::string& text, const std::vector<std::s
   return false;
 }
 
-// a component's text: the standard table first, then the caller's dictionary (user CCD, a CCD file, the RCSB cache)
+// Split a userCCD mmCIF string into data_ blocks keyed by upper-cased _chem_comp.id.
+inline std::map<std::string, std::string> parseUserCcdBlocks(const std::string& text) {
+  std::map<std::string, std::string> out;
+  std::vector<size_t> starts;
+  for (size_t at = 0; at < text.size(); at = text.find('\n', at), at = at == std::string::npos ? text.size() : at + 1)
+    if (text.compare(at, 5, "data_") == 0) starts.push_back(at);
+  for (size_t i = 0; i < starts.size(); ++i) {
+    std::string block = text.substr(starts[i], (i + 1 < starts.size() ? starts[i + 1] : text.size()) - starts[i]);
+    std::string code = upper(stripQuotes(cifValue(block, "_chem_comp.id")));
+    if (!code.empty()) out[code] = block;
+  }
+  return out;
+}
+
+// a component's text: userCCD first, then the caller's dictionary (when it returns non-empty), then standard / crosslinkers
 using CcdReader = std::function<std::string(const std::string&)>;
-inline std::string componentText(const CcdReader& ccd, const std::string& code) {
+inline std::string componentText(const CcdReader& ccd, const std::string& code,
+                                 const std::map<std::string, std::string>* userCcd = nullptr) {
+  const std::string key = upper(code);
+  if (userCcd) {
+    auto u = userCcd->find(key);
+    if (u != userCcd->end()) return u->second;
+  }
+  if (ccd) {
+    std::string text = ccd(key);
+    if (!text.empty()) return text;
+  }
   auto& standard = standardComponentTexts();
-  auto it = standard.find(code);
+  auto it = standard.find(key);
   if (it != standard.end()) return it->second;
   // (a crosslinker's bridge is built in, as on the AF3 path: XL-<name> is no CCD entry)
-  if (const std::string* bridge = crosslinkerComponent(code)) return *bridge;
-  return ccd(code);
+  if (const std::string* bridge = crosslinkerComponent(key)) return *bridge;
+  throw std::runtime_error("BioEmu2: component " + code + " not found");
+}
+
+// A generated alias for the same monatomic ion is still the same entity (bioemu2_features.py _ion_entity).
+inline std::string ionEntity(const std::string& code, const std::map<std::string, std::string>& aliases,
+                             const CcdReader& ccd, const std::map<std::string, std::string>* userCcd = nullptr) {
+  auto it = aliases.find(code);
+  if (it == aliases.end()) it = aliases.find(upper(code));
+  if (it == aliases.end() || it->second.empty()) return code;
+  const std::string& parent = it->second;
+  std::string aText, bText;
+  try {
+    aText = componentText(ccd, code, userCcd);
+    bText = componentText(ccd, parent, userCcd);
+  } catch (const std::exception&) {
+    return code;
+  }
+  CifLoop aLoop = loopOf(aText, "_chem_comp_atom"), bLoop = loopOf(bText, "_chem_comp_atom");
+  if (aLoop.rows.size() != 1 || bLoop.rows.size() != 1) return code;
+  auto fieldOf = [](const CifLoop& loop, const std::string& name, std::string& out) -> bool {
+    for (size_t i = 0; i < loop.columns.size(); ++i)
+      if (loop.columns[i] == name) { out = loop.rows[0][i]; return true; }
+    return false;
+  };
+  for (const char* field : {"atom_id", "type_symbol", "charge"}) {
+    std::string av, bv;
+    if (!fieldOf(aLoop, field, av) || !fieldOf(bLoop, field, bv) || av != bv) return code;
+  }
+  return parent;
 }
 
 struct Residue { Template t; int restype; bool perAtom; std::string centre; std::string label; };
 struct Modification { std::string code; int position; };
 
 inline std::vector<Residue> polymerResidues(const CcdReader& ccd, const std::string& kind, const std::string& sequence,
-                                            const std::vector<Modification>& modifications) {
+                                            const std::vector<Modification>& modifications,
+                                            const std::map<std::string, std::string>* userCcd = nullptr) {
   bool hasMods = !modifications.empty();
   std::map<int, std::string> mods;
   for (auto& m : modifications) mods[m.position] = m.code;
@@ -200,19 +253,19 @@ inline std::vector<Residue> polymerResidues(const CcdReader& ccd, const std::str
     bool haveCode = mod != mods.end();
     if (!haveCode && letter == unknownLetter) { code = unknownCcd(kind); haveCode = true; }
     if (haveCode && code != unknownCcd(kind)) {
-      out.push_back({dropAtoms(ccdTemplate(componentText(ccd, code), code), {"OXT", "OP3"}), UNK_PROT, true, "", code});
+      out.push_back({dropAtoms(ccdTemplate(componentText(ccd, code, userCcd), code), {"OXT", "OP3"}), UNK_PROT, true, "", code});
       continue;
     }
     if (kind == "protein") {
       std::string ccdCode = haveCode || threeOf(letter).empty() ? "ALA" : threeOf(letter);
-      Template t = dropAtoms(ccdTemplate(componentText(ccd, ccdCode), ccdCode), {"OXT"});
+      Template t = dropAtoms(ccdTemplate(componentText(ccd, ccdCode, userCcd), ccdCode), {"OXT"});
       int p = protCode(letter);
       int restype = !haveCode ? (p < 0 ? UNK_PROT : p) : UNK_PROT;
       out.push_back({t, restype, false, "CA", restype == UNK_PROT ? "UNK" : ccdCode});
     } else {
       std::string ccdCode = kind == "rna" ? std::string(1, letter) : "D" + std::string(1, letter);
       if (haveCode) ccdCode = unknownCcd(kind);
-      Template t = dropAtoms(ccdTemplate(componentText(ccd, ccdCode), ccdCode), {"OP3"});
+      Template t = dropAtoms(ccdTemplate(componentText(ccd, ccdCode, userCcd), ccdCode), {"OP3"});
       bool unknown = haveCode || letter == 'N';
       int restype = kind == "rna" ? rnaCode(unknown ? 'N' : letter) : dnaCode(unknown ? 'N' : letter);
       if (restype < 0) throw std::runtime_error(std::string("BioEmu2: ") + letter + " is not a " + upper(kind) + " residue");
@@ -232,7 +285,12 @@ struct Chain {
   std::string unpairedMsa, pairedMsa;
 };
 struct AtomRef { std::string chain; int residue; std::string atom; };
-struct Job { std::vector<Chain> chains; std::vector<std::pair<AtomRef, AtomRef>> bonds; };
+struct Job {
+  std::vector<Chain> chains;
+  std::vector<std::pair<AtomRef, AtomRef>> bonds;
+  std::map<std::string, std::string> userCcd;
+  std::map<std::string, std::string> residueTypeAliases;
+};
 struct ContactToken { std::string chain; int residue; bool hasAtom; std::string atom; };
 struct Contact { ContactToken a, b; double distance; };
 
@@ -385,6 +443,14 @@ inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3
                                modified(c, b.residue), a.residue, a.atom, b.residue, b.atom)) continue;
       job.bonds.push_back({a, b});
     }
+  if (const Json* u = json.get("userCCD"); u && u->isString()) job.userCcd = parseUserCcdBlocks(u->s);
+  if (const Json* aliases = json.get("residueTypeAliases"); !Json::absent(aliases)) {
+    if (!aliases->isObject()) throw std::runtime_error("BioEmu2: residueTypeAliases must be an object");
+    for (auto& [k, v] : aliases->o) {
+      if (!v.isString()) throw std::runtime_error("BioEmu2: residueTypeAliases values must be strings");
+      job.residueTypeAliases[k] = v.s;
+    }
+  }
   crosslinkChains(json.get("crosslinks"), job);
   return job;
 }
@@ -672,7 +738,8 @@ inline Features featurise(const Job& job, const CcdReader& ccd, const std::strin
     } else if (chain.hasSmiles) {
       g.kind = "smiles"; g.payload = chain.smiles; key = "smiles\x1f" + chain.smiles;
     } else if (chain.ccdCodes.size() == 1 && !bonded.count(chain.id)) {
-      g.kind = "ccd"; g.payload = chain.ccdCodes[0]; key = "ccd\x1f" + chain.ccdCodes[0];
+      const std::string entityCode = ionEntity(chain.ccdCodes[0], job.residueTypeAliases, ccd, &job.userCcd);
+      g.kind = "ccd"; g.payload = entityCode; key = "ccd\x1f" + entityCode;
     } else {
       g.kind = "branched"; g.codes = chain.ccdCodes; key = "branched";
       for (auto& c : chain.ccdCodes) key += "\x1f" + c;
@@ -694,12 +761,13 @@ inline Features featurise(const Job& job, const CcdReader& ccd, const std::strin
       std::vector<Residue> residues;
       int mol;
       if (g.kind == "protein" || g.kind == "rna" || g.kind == "dna") {
-        residues = polymerResidues(ccd, g.kind, g.payload, g.mods);
+        residues = polymerResidues(ccd, g.kind, g.payload, g.mods, &job.userCcd);
         mol = g.kind == "protein" ? MOL_PROTEIN : g.kind == "dna" ? MOL_DNA : MOL_RNA;
       } else if (g.kind == "ccd") {
-        residues = {{ccdTemplate(componentText(ccd, g.payload), g.payload), UNK_PROT, true, "", g.payload}};
+        const std::string& code = chain.ccdCodes[0];
+        residues = {{ccdTemplate(componentText(ccd, code, &job.userCcd), code), UNK_PROT, true, "", code}};
         mol = MOL_LIGAND;
-        F.ligandCcd[chainCount - 1] = g.payload;
+        F.ligandCcd[chainCount - 1] = code;
       } else if (g.kind == "smiles") {
         auto it = smiles.find(chain.id);
         if (it == smiles.end()) throw std::runtime_error("BioEmu2: SMILES chain " + chain.id + " needs a template");
@@ -713,7 +781,7 @@ inline Features featurise(const Job& job, const CcdReader& ccd, const std::strin
           for (const AtomRef* end : {&a, &b})
             if (entityIds.count(end->chain)) atomsByRes[end->residue - 1].push_back(end->atom);
         for (size_t i = 0; i < g.codes.size(); ++i) {
-          std::string text = componentText(ccd, g.codes[i]);
+          std::string text = componentText(ccd, g.codes[i], &job.userCcd);
           bool remove = atomsByRes.count((int)i) ? isLeavingAtomDonor(text, atomsByRes[(int)i]) : false;
           residues.push_back({ccdTemplate(text, g.codes[i], remove), UNK_PROT, true, "", g.codes[i]});
         }
