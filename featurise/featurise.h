@@ -693,7 +693,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
           ? parentAatype(R.kind, R.code)
           : (o.atomizedUnknownRestype != 0 ? (R.kind != "protein" ? 30 : UNK_AATYPE) : parentAatype(R.kind, R.code));
       setToken(token, oneTokenAatype, number, asym, entity, sym, residue);
-      auto slotOf = [&](size_t k) { return (int)k; };   // (compacted, as genuine Boltz-2 lists them: featurise.js)
+      auto slotOf = [&](size_t k) {
+        return (mseOneToken && !o.modifiedAsOneToken && M.atoms[k].componentSlot >= 0) ? M.atoms[k].componentSlot : (int)k;
+      };   // (compacted for Boltz-2's modifiedAsOneToken; stock AF3 keeps MSE's CCD OXT hole at slot 4)
       for (size_t atom = 0; atom < M.atoms.size(); ++atom) {
         const CompAtom& s = M.atoms[atom];
         int slotHere = slotOf(atom);
@@ -709,10 +711,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       if (mseOneToken && !o.modifiedAsOneToken) {
         int beta = -1;
         for (size_t atom = 0; atom < M.atoms.size(); ++atom)
-          if (M.atoms[atom].name == "CB") { beta = (int)atom; break; }
+          if (M.atoms[atom].name == "CB") { beta = slotOf(atom); break; }
         if (beta < 0)
           for (size_t atom = 0; atom < M.atoms.size(); ++atom)
-            if (M.atoms[atom].name == "CA") { beta = (int)atom; break; }
+            if (M.atoms[atom].name == "CA") { beta = slotOf(atom); break; }
         if (beta < 0) {
           beta = 0;
           while (beta < DENSE - 1 && !b.refMask[token * DENSE + beta]) ++beta;
