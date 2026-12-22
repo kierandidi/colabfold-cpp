@@ -650,14 +650,20 @@ void testFix6MetalcBonds() {
     assert(exp.tokens == 4);
     assert(!hasEntry(exp.entries, "batch.bondMatrix"));
   }
-  // rosettafold3: accepted, internal Cys(pos 2) atomized (6 heavy atoms) and moved to Z's asymId (2), zero bond to Z.
+  // rosettafold3: accepted, internal Cys(pos 2) atomized (6 heavy atoms), moved to Z's asymId (2),
+  // and coordination bond retained symmetrically in token_bonds (matching RF3 _add_declared_bonds).
   {
     Af3Export exp = exportAf3(Args({"unused", "--job=" + path, "--family=rosettafold3", "--no-weights"}));
     assert(exp.tokens == 1 + 6 + 1 + 1);
     const auto asym = entryValues<int>(exp.entries, "batch.asymId");
     const auto bonds = entryValues<float>(exp.entries, "batch.bondMatrix");
     assert(asym[0] == 1 && asym[1] == 2 && asym[7] == 1 && asym[8] == 2);
-    for (int t = 1; t <= 6; ++t) assert(bonds[t * exp.tokens + 8] == 0.f && bonds[8 * exp.tokens + t] == 0.f);
+    int znLinks = 0;
+    for (int t = 1; t <= 6; ++t) {
+      assert(bonds[t * exp.tokens + 8] == bonds[8 * exp.tokens + t]);
+      if (bonds[t * exp.tokens + 8] == 1.f) ++znLinks;
+    }
+    assert(znLinks == 1);
   }
   std::remove(path.c_str());
   std::cout << "Fix 6 (metalc coordination bond handling) passed\n";

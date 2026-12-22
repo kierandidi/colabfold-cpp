@@ -935,7 +935,16 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     std::string where = "bond " + std::to_string(i + 1);
     const BondEnd &f = bonds[i].from, &t = bonds[i].to;
     const int from = tokenOfEndpoint(f, where + " from"), to = tokenOfEndpoint(t, where + " to");
-    if (bonds[i].metalc) continue;
+    if (bonds[i].metalc) {
+      // RF3 retains coordination bonds in token_bonds (model_features.py _add_declared_bonds);
+      // all other families exclude metalc from covalent bond features.
+      if (o.declaredPolymerBonds == 3 && from != to) {
+        const bool fl = isLigandEnd(f), tl = isLigandEnd(t);
+        const bool polyAtomized = (!fl && isAtomizedPolymerEnd(f, true)) || (!tl && isAtomizedPolymerEnd(t, true));
+        if ((fl && tl) || polyAtomized) declared.push_back({from, to, 5, true});
+      }
+      continue;
+    }
     // Sequence inputs leave backbone links implicit only at adjacent model positions.
     // Project only their neural bond features; retain the complete o.bonds graph.
     if (o.annotated && (o.declaredBondFeature || o.declaredPolymerBonds == 1) &&
