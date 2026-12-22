@@ -699,7 +699,7 @@ struct Geometry { std::vector<int> bin; int bins = 39; std::vector<float> pseudo
 
 // templateGeometry (dense): each pair's distogram bin (-1 for none), masks and unit vector; chai's own distogram
 inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>& multichain, int tokens, bool chai,
-                                 bool intellifold = false) {
+                                 bool addFrameEpsilon = false) {
   const int DGRAM_BINS = 39;
   const double DGRAM_MIN = 3.25, DGRAM_MAX = 50.75;
   std::vector<float> positions((size_t)tokens * NUM_DENSE * 3);
@@ -710,9 +710,10 @@ inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>
   std::vector<float> beta, betaMask;
   pseudoBeta(t.aatype, positions, t.atomMask, tokens, beta, betaMask);
   // backboneFrames
-  // IntelliFold 2.0.4 TemplateFeatures.compute_template_unit_vector adds
-  // epsilon after each norm, including the two frame axes.
-  const double frameEpsilon = intellifold ? 1e-6 : 0.;
+  // IntelliFold 2.0.4, Protenix, Mol-1, and OpenDDE
+  // TemplateFeatures.compute_template_unit_vector add epsilon=1e-6 after each
+  // norm, including the two frame axes.
+  const double frameEpsilon = addFrameEpsilon ? 1e-6 : 0.;
   std::vector<float> rot((size_t)tokens * 9), trans((size_t)tokens * 3), frameMask(tokens);
   for (int token = 0; token < tokens; ++token) {
     auto bb = backboneSlots(t.aatype[token]);
@@ -752,7 +753,7 @@ inline Geometry templateGeometry(const TemplateSlot& t, const std::vector<float>
       double y = (double)rot[row + 1] * dx + (double)rot[row + 4] * dy + (double)rot[row + 7] * dz;
       double z = (double)rot[row + 2] * dx + (double)rot[row + 5] * dy + (double)rot[row + 8] * dz;
       double length = std::sqrt(x * x + y * y + z * z);
-      double norm = intellifold ? length + frameEpsilon : std::max(length, 1e-6);
+      double norm = addFrameEpsilon ? length + frameEpsilon : std::max(length, 1e-6);
       g.unitVector[pair * 3] = (float)((x / norm) * backbone);
       g.unitVector[pair * 3 + 1] = (float)((y / norm) * backbone);
       g.unitVector[pair * 3 + 2] = (float)((z / norm) * backbone);
@@ -893,7 +894,8 @@ inline FusedRows boltz2Rows(const TemplateSlot& t, const std::vector<float>& asy
 // protenix's 108: the nine-projection embedder's own features, concatenated
 inline FusedRows protenixRows(const TemplateSlot& t, const std::vector<float>& mask, int tokens, int distogramBins, int restypes, int width) {
   if (distogramBins != 39) throw std::runtime_error("this dialect wants " + std::to_string(distogramBins) + " distogram bins and templateGeometry computes 39");
-  auto g = std::make_shared<Geometry>(templateGeometry(t, mask, tokens, false));
+  // Protenix and Mol-1 TemplateFeatures.compute_template_unit_vector add epsilon=1e-6 after each norm, matching OpenDDE.
+  auto g = std::make_shared<Geometry>(templateGeometry(t, mask, tokens, false, true));
   auto aatype = std::make_shared<std::vector<int>>(t.aatype);
   FusedRows r;
   r.width = width; r.tokens = tokens;
