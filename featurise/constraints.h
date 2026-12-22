@@ -160,9 +160,10 @@ inline void boltz2ConstraintFeatures(const ConstraintTokens& t, const std::vecto
   }
   for (size_t k = 0; k < cs.size(); ++k) {
     if (cs[k].kind != Constraint::Contact) continue;
-    int i = boltzTokens(t, cs[k].token1, "constraints[" + std::to_string(k) + "] token1")[0];
-    int j = boltzTokens(t, cs[k].token2, "constraints[" + std::to_string(k) + "] token2")[0];
-    set(i, j, CC_CONTACT, cs[k].maxDistance); set(j, i, CC_CONTACT, cs[k].maxDistance);
+    auto t1 = boltzTokens(t, cs[k].token1, "constraints[" + std::to_string(k) + "] token1");
+    auto t2 = boltzTokens(t, cs[k].token2, "constraints[" + std::to_string(k) + "] token2");
+    for (int i : t1)
+      for (int j : t2) { set(i, j, CC_CONTACT, cs[k].maxDistance); set(j, i, CC_CONTACT, cs[k].maxDistance); }
   }
   bool all = true;
   for (int c : classes) if (c != CC_UNSELECTED) { all = false; break; }
@@ -246,6 +247,8 @@ inline ContactTable boltz2ContactTable(const std::vector<float>& classes, const 
     if (cls < 0) continue;
     if (cls == CC_UNSPECIFIED) { for (int c = 0; c < C; ++c) o[c] = unspecified[c]; continue; }
     if (cls == CC_UNSELECTED) { for (int c = 0; c < C; ++c) o[c] = unselected[c]; continue; }
+    if (cls < 2 || cls > 4)
+      throw std::runtime_error("boltz2ContactTable: contact class " + std::to_string(cls) + " outside 0..4");
     double tn = ((double)d - 4) / 16;
     std::vector<double> x(4 + C, 0.0);
     x[cls - 2] = 1; x[3] = tn;

@@ -9,6 +9,7 @@
 #include <optional>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -341,6 +342,78 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     }
     extra.push_back(parts);
   }
+  // External-template policy (prefilter, whole-chain Needleman-Wunsch realignment, OpenBind0 ranking)
+  // mirroring JAX template_policy.py:90-141. Coordinate targets bypass external-template filtering/ranking.
+  if (!extra.empty() && (D.templatePrefilter || D.templateRealignWholeChain || D.templateRank)) {
+    static const std::string PREFILTER_CUTOFF = "2021-09-30";
+    static constexpr double RANK_MIN_SCORE = 0.1;
+    std::map<int, std::vector<TemplatePart>> byChain;
+    for (auto& slotParts : extra)
+      for (auto& p : slotParts) byChain[p.queryChain].push_back(std::move(p));
+    std::map<int, std::vector<TemplatePart>> filtered;
+    for (auto& [chainIdx, list] : byChain) {
+      const std::string query = chainIdx >= 0 && chainIdx < (int)chains.size() ? chains[chainIdx] : "";
+      std::vector<TemplatePart> targets;
+      struct ScoredPart { double score = 0; TemplatePart part; };
+      std::vector<ScoredPart> kept;
+      std::set<std::string> seen;
+      for (auto& p : list) {
+        if (p.coordinateTarget) { targets.push_back(std::move(p)); continue; }
+        auto [seqres, date] = templateSeqres(p.text, p.hasChain ? &p.chain : nullptr, D.templateHitLetter);
+        std::map<int, int> qmap;
+        if (p.hasMapping) {
+          for (const auto& [q, ti] : p.mapping) qmap[q] = ti;
+        } else if (!query.empty() && query == seqres) {
+          for (int i = 0; i < (int)seqres.size(); ++i) qmap[i] = i;
+        } else if (!query.empty() && !seqres.empty()) {
+          for (const auto& [q, ti] : alignPositions(query, seqres)) qmap[q] = ti;
+        }
+        if (D.templatePrefilter) {
+          std::vector<int> vals;
+          vals.reserve(qmap.size());
+          for (const auto& [q, j] : qmap) vals.push_back(j);
+          std::sort(vals.begin(), vals.end());
+          std::string hit;
+          for (int j : vals) if (j >= 0 && j < (int)seqres.size()) hit += seqres[j];
+          if (!date.empty() && date > PREFILTER_CUTOFF) continue;
+          if (query.empty() || (double)qmap.size() / (double)query.size() <= 0.1 || (int)hit.size() < 10) continue;
+          if (query.find(hit) != std::string::npos && (double)hit.size() / (double)query.size() > 0.95) continue;
+        }
+        if (D.templateRealignWholeChain) {
+          auto aligned = globalAlign(query, seqres);
+          qmap.clear();
+          for (const auto& [q, j] : aligned) qmap[q] = j;
+          p.hasMapping = true;
+          p.mapping = std::move(aligned);
+        }
+        if (D.templatePrefilter) {
+          std::string processed;
+          for (const auto& [q, j] : qmap) if (j >= 0 && j < (int)seqres.size()) processed += seqres[j];
+          if (!seen.insert(processed).second) continue;
+        }
+        double score = 0;
+        if (D.templateRank) {
+          int ident = 0;
+          for (const auto& [q, j] : qmap)
+            if (q >= 0 && q < (int)query.size() && j >= 0 && j < (int)seqres.size() && query[q] == seqres[j]) ++ident;
+          score = query.empty() ? 0.0 : (double)ident * (double)qmap.size() / ((double)query.size() * (double)query.size());
+          if (score < RANK_MIN_SCORE) continue;
+        }
+        kept.push_back({score, std::move(p)});
+      }
+      if (D.templateRank)
+        std::stable_sort(kept.begin(), kept.end(), [](const ScoredPart& a, const ScoredPart& b) { return a.score > b.score; });
+      std::vector<TemplatePart> finalList = std::move(targets);
+      for (auto& sp : kept) finalList.push_back(std::move(sp.part));
+      if ((int)finalList.size() > TEMPLATES) finalList.resize((size_t)TEMPLATES);
+      if (!finalList.empty()) filtered[chainIdx] = std::move(finalList);
+    }
+    extra.clear();
+    for (auto& [chainIdx, list] : filtered) {
+      if (extra.size() < list.size()) extra.resize(list.size());
+      for (size_t k = 0; k < list.size(); ++k) extra[k].push_back(std::move(list[k]));
+    }
+  }
   for (size_t k = 0; k < extra.size(); ++k) {
     std::vector<TemplateSlot> parts;
     for (auto& p : extra[k]) if (auto one = buildPart(p, (int)k)) parts.push_back(*one);
@@ -524,35 +597,40 @@ inline ResidueNumbers residueNumbers(const Json& job, const std::string& field) 
   if (Json::absent(numbering)) return {};
   if (!numbering->isObject()) throw std::runtime_error(field + " must map chain IDs to residue numbers");
   const bool modelField = field == "modelResidueNumbering";
-  std::map<int, std::vector<int>> byAsym;
-  int asym = 0;
+  struct PolyChain { std::string id; size_t length; };
+  std::vector<PolyChain> polymers;
   for (auto& entry : job.get("sequences")->a) {
     const auto& kind = entry.o.at(0).first;
     if (kind != "protein" && kind != "rna" && kind != "dna") continue;
     const auto& body = entry.o.at(0).second;
     const Json* id = body.get("id");
+    const size_t seqLen = body.get("sequence")->s.size();
     std::vector<Json> ids = id->isArray() ? id->a : std::vector<Json>{*id};
-    for (auto& chain : ids) {
-      ++asym;
-      const Json* values = numbering->get(chain.s);
-      if (!values) continue;
-      if (!values->isArray() || values->a.size() != body.get("sequence")->s.size())
-        throw std::runtime_error(field + " length differs from sequence for " + chain.s);
-      auto& numbers = byAsym[asym];
-      std::set<int> seen;
-      for (auto& value : values->a) {
-        if (!value.isNumber() || !jsIsInteger(value.n))
-          throw std::runtime_error(field + " must contain integers");
-        const int v = (int)value.n;
-        if (modelField) {
-          if (value.n < 1 || value.n > 99999 || (!numbers.empty() && v <= numbers.back()))
-            throw std::runtime_error(field + " must contain increasing integers in 1..99999");
-        } else {
-          if (value.n < -9999 || value.n > 99999 || !seen.insert(v).second)
-            throw std::runtime_error(field + " must contain distinct integers in -9999..99999");
-        }
-        numbers.push_back(v);
+    for (auto& chain : ids) polymers.push_back({chain.s, seqLen});
+  }
+  std::stable_sort(polymers.begin(), polymers.end(),
+                   [](const PolyChain& a, const PolyChain& b) { return chainIdLess(a.id, b.id); });
+  std::map<int, std::vector<int>> byAsym;
+  for (size_t idx = 0; idx < polymers.size(); ++idx) {
+    const int asym = (int)idx + 1;
+    const Json* values = numbering->get(polymers[idx].id);
+    if (!values) continue;
+    if (!values->isArray() || values->a.size() != polymers[idx].length)
+      throw std::runtime_error(field + " length differs from sequence for " + polymers[idx].id);
+    auto& numbers = byAsym[asym];
+    std::set<int> seen;
+    for (auto& value : values->a) {
+      if (!value.isNumber() || !jsIsInteger(value.n))
+        throw std::runtime_error(field + " must contain integers");
+      const int v = (int)value.n;
+      if (modelField) {
+        if (value.n < 1 || value.n > 99999 || (!numbers.empty() && v <= numbers.back()))
+          throw std::runtime_error(field + " must contain increasing integers in 1..99999");
+      } else {
+        if (value.n < -9999 || value.n > 99999 || !seen.insert(v).second)
+          throw std::runtime_error(field + " must contain distinct integers in -9999..99999");
       }
+      numbers.push_back(v);
     }
   }
   return byAsym;
@@ -650,7 +728,19 @@ inline Af3Export exportAf3(const Args& args) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     std::string text = readFile(args.option("job"));
     const std::string slots = args.option("template-slots");
-    Job job = jobFromJson(text, &jobTemplates, slots.empty() ? 4 : (size_t)std::max(4, std::atoi(slots.c_str())));
+    bool jsonAnnotated = annotated;
+    {
+      try {
+        Json peek = parseJson(text);
+        const Json* first = peek.isArray() ? (peek.a.empty() ? nullptr : &peek.a[0]) : &peek;
+        const Json* topology = first ? first->get("_bondsAreTopology") : nullptr;
+        if (topology != nullptr && topology->kind == Json::Bool && topology->b) jsonAnnotated = true;
+      } catch (...) {}
+    }
+    const size_t liftCap = slots.empty()
+      ? ((D.templatePrefilter || D.templateRank) ? std::numeric_limits<size_t>::max() : (size_t)4)
+      : (size_t)std::max(4, std::atoi(slots.c_str()));
+    Job job = jobFromJson(text, &jobTemplates, liftCap, !jsonAnnotated);
     // every modelSeed, where the page folds the first: af3 runs each (--seeds)
     std::vector<double> seeds;
     {
@@ -1013,7 +1103,8 @@ inline Af3Export exportAf3(const Args& args) {
       }
     }
     MsaRows rows = af3MsaFromA3m(alignment, msaColumnKinds.empty() ? nullptr : &msaColumnKinds, D.mainMsaCap, &chainOfColumn,
-                                 D.protenixUnpairedMsa, D.rf3ProfileMsa, D.if2ProfileMsa, proteinSeqs.size() > 1 ? 1 : 0, &msaQuery);
+                                 D.protenixUnpairedMsa, D.rf3ProfileMsa, D.if2ProfileMsa, proteinSeqs.size() > 1 ? 1 : 0, &msaQuery,
+                                 D.dedupUnpairedMsa);
     o.msa = rows.msa; o.deletionMatrix = rows.deletionMatrix;
     o.profileMsa = rows.profileMsa; o.profileDeletionMatrix = rows.profileDeletionMatrix;
     o.hasUnpairedFrom = true; o.unpairedFrom = rows.unpairedFrom;
@@ -1050,7 +1141,9 @@ inline Af3Export exportAf3(const Args& args) {
   o.paddedAtomKeys = D.paddedAtomKeys; o.qblockAtomKeys = D.qblockAtomKeys;
   o.atomizedElementNames = D.atomizedElementNames; o.atomizedUnknownRestype = D.atomizedUnknownRestype;
   o.atomizedUnknownMsa = D.atomizedUnknownMsa; o.atomizedBackboneBonds = D.atomizedBackboneBonds;
-  o.modifiedAsOneToken = D.modifiedAsOneToken; o.entityKey = D.entityKey;
+  o.modifiedAsOneToken = D.modifiedAsOneToken; o.mseToMet = D.mseToMet; o.atomizeMse = D.atomizeMse;
+  o.entityKey = D.entityKey;
+  o.chainIds = out.chainIds;
   o.terminalAtoms = D.dropTerminalAtoms;
   // AlphaFold 3's query-only alignment (alphafold3/model/features.py:510-572): every chain's unpaired MSA is its query,
   // and so is its "paired" one; a monomer or homomer keeps both (no deduplication without pairing), a heteromer pairs
@@ -1058,7 +1151,9 @@ inline Af3Export exportAf3(const Args& args) {
   // Protenix v2.0.0 and Mol-1 keep the paired and unpaired
   // queries until cleanup_unpaired_features runs for distinct proteins.
   const auto& base = D.base.empty() ? D.name : D.base;
-  const bool pairDistinct = base == "alphafold3" || base == "protenix2" || base == "mol1";
+  const bool af3Family = base == "alphafold3";
+  o.ccdParentFromUserCcd = !af3Family;
+  const bool pairDistinct = af3Family || base == "protenix2" || base == "mol1";
   o.duplicateQueryRow = D.dedupeSelfMsa == 0 && (!pairDistinct || (!sequence.empty() && proteinSeqs.size() <= 1));
   o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
@@ -1305,7 +1400,7 @@ inline Af3Export exportAf3(const Args& args) {
 
   // the template slots (templates.h, each part by the page's buildTemplate), rf3's stereocentres, then the embedder's
   // passes - in the exporter's order
-  std::vector<std::string> chains = splitOn(sequence, ':');
+  const std::vector<std::string>& chains = batch.chains;
   // helico: its template embedder never reads a template - it always builds Protenix's four dummy slots (Helico's
   // model/template.py) - so one handed in would be taken by weights that never saw one: refused, never folded
   if (dialectRow(familyName).name == "helico") {

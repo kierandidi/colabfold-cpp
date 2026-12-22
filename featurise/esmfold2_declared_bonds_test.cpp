@@ -136,7 +136,8 @@ int main() {
         ? R"(,"_bondsAreTopology":true,"bondedAtomTypes":["covale"],"bondedAtomOrders":["sing"])"
         : R"(,"_bondsAreTopology":true,"bondedAtomTypes":[],"bondedAtomOrders":[])") : "";
     const auto bonds = values<float>(run(modified, pair, ccd + metadata), "token_bonds");
-    assert(bonds == std::vector<float>({0,1,0, 1,0,linked ? 1.f : 0.f, 0,linked ? 1.f : 0.f,0}));
+    // Canonical chain sorting places chain A (token 0) before chain M (ZMOD tokens 1,2).
+    assert(bonds == std::vector<float>({0,0,linked ? 1.f : 0.f, 0,0,1, linked ? 1.f : 0.f,1,0}));
   }
   std::remove(path);
   std::cout << "ESMFold2 authored covalent, gap and ligand contracts passed\n";

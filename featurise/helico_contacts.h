@@ -67,7 +67,9 @@ inline std::optional<HelicoContacts> helicoContactsFromJob(const Json& job, cons
   const Json* sequences = job.get("sequences");
   if (!sequences || !sequences->isArray()) throw std::runtime_error("helicoContacts requires explicit job sequences");
   HelicoContacts out;
-  std::map<std::string, int> chains;
+  struct PolyEntry { std::string id; size_t len; };
+  std::vector<PolyEntry> polyEntries;
+  std::set<std::string> seenIds;
   for (const auto& entry : sequences->a) {
     if (!entry.isObject() || entry.o.size() != 1) throw std::runtime_error("helicoContacts requires one chain kind per entry");
     const auto& [kind, body] = entry.o.front();
@@ -77,21 +79,29 @@ inline std::optional<HelicoContacts> helicoContactsFromJob(const Json& job, cons
     if (!ids || !sequence || !sequence->isString()) throw std::runtime_error("helicoContacts requires explicit polymer IDs and sequences");
     const auto copies = ids->isArray() ? ids->a : std::vector<Json>{*ids};
     for (const auto& id : copies) {
-      if (!id.isString() || id.s.empty() || !chains.emplace(id.s, (int)chains.size()).second)
+      if (!id.isString() || id.s.empty() || !seenIds.insert(id.s).second)
         throw std::runtime_error("helicoContacts requires unique polymer chain IDs");
-      std::vector<int> source;
-      const auto* values = positions ? positions->get(id.s) : nullptr;
-      if (values) {
-        if (!values->isArray() || values->a.size() != sequence->s.size())
-          throw std::runtime_error("helicoContacts.sequencePositions length differs from chain " + id.s);
-        for (const auto& value : values->a) {
-          int n = positive(value);
-          if (!source.empty() && n <= source.back()) throw std::runtime_error("helicoContacts.sequencePositions must be strictly increasing");
-          source.push_back(n);
-        }
-      } else for (size_t i = 0; i < sequence->s.size(); ++i) source.push_back((int)i + 1);
-      out.sequencePositions.push_back(std::move(source));
+      polyEntries.push_back({id.s, sequence->s.size()});
     }
+  }
+  std::stable_sort(polyEntries.begin(), polyEntries.end(), [](const PolyEntry& a, const PolyEntry& b) {
+    return chainIdLess(a.id, b.id);
+  });
+  std::map<std::string, int> chains;
+  for (const auto& pe : polyEntries) {
+    chains.emplace(pe.id, (int)chains.size());
+    std::vector<int> source;
+    const auto* values = positions ? positions->get(pe.id) : nullptr;
+    if (values) {
+      if (!values->isArray() || values->a.size() != pe.len)
+        throw std::runtime_error("helicoContacts.sequencePositions length differs from chain " + pe.id);
+      for (const auto& value : values->a) {
+        int n = positive(value);
+        if (!source.empty() && n <= source.back()) throw std::runtime_error("helicoContacts.sequencePositions must be strictly increasing");
+        source.push_back(n);
+      }
+    } else for (size_t i = 0; i < pe.len; ++i) source.push_back((int)i + 1);
+    out.sequencePositions.push_back(std::move(source));
   }
   if (positions) for (const auto& [id, values] : positions->o)
     if (!chains.count(id)) throw std::runtime_error("helicoContacts.sequencePositions names absent polymer chain " + id);

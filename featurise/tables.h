@@ -26,7 +26,9 @@ struct FamilyFlags {             // (dialect.h familyFlagsOf: each field from it
   bool atomizedElementNames; int atomizedUnknownRestype;   // 0 false, 1 true (an amino acid's), 2 "nucleic" (a base's too), 3 "chai" (a base's 30)
   bool atomizedUnknownMsa;
   int atomizedBackboneBonds;        // 0 none, 1 to every neighbour (rf3), 2 "both": between two atomised residues alone (openbind0)
-  bool modifiedAsOneToken, chaiMsaFeatures;
+  bool modifiedAsOneToken, mseToMet, atomizeMse, dedupUnpairedMsa, chaiMsaFeatures;
+  bool templatePrefilter, templateRealignWholeChain, templateRank;
+  std::string templateHitLetter;    // "X" or "parent": how template prefilter/realign/rank reads a modified residue
   int entityKey;                    // what one entity's chains share: 0 "letters", 1 their "kind" too, 2 "residues" (modifications too), 3 "helico"
   int fusedDistogramBins, fusedRestypes;   // fusedTemplateLayout, 0 when absent
   bool boltz2TemplateFeatures, rosettafold3TemplateFeatures, templateFeatureMeanOnePass;

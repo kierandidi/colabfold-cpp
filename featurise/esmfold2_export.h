@@ -172,6 +172,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   o.keepLigandLeavingAtoms = true;   // (featuriseForEsmfold2: an unbonded glycan keeps its O1)
   o.declaredBondLeavingAtoms = true; // (...and the leaving group at a declared bond goes)
   o.modifiedTerminalLast = true;     // (a modified residue's leaving atoms kept only as the chain's last)
+  o.atomizeMse = true;
   o.atomizedBackboneBonds = 3;       // (esm links an atomised amino acid to its neighbours, not an atomised nucleotide)
   o.esmfold2Conformers = true;      // (every standard residue on biohub's ccd.pkl Computed conformer, raw)
   o.hasUnpairedFrom = false;

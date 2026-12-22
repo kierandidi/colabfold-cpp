@@ -470,10 +470,54 @@ inline A3m dedupeUnpairedAgainstPaired(const A3m& unpaired, const A3m* paired, c
   return out;
 }
 
+// Deduplicate each chain's unpaired rows on the aligned (insertion-stripped) sequence, preserving first occurrence
+// (Protenix RawMsa._deduplicate_sequences: ignoring lowercase insertions before profile/deletion_mean and msa).
+inline A3m dedupUnpaired(const A3m& parsed, const std::vector<int>* chainOfColumn) {
+  if (chainOfColumn && (int)chainOfColumn->size() < parsed.length)
+    throw std::runtime_error("the alignment has " + std::to_string(parsed.length) + " columns and the chains " +
+                             std::to_string(chainOfColumn->size()) + ": it is not this sequence's alignment");
+  struct Range { int chain, from, to; };
+  std::vector<Range> ranges;
+  for (int c = 0; c < parsed.length; ++c) {
+    int chain = chainOfColumn ? (*chainOfColumn)[c] : 0;
+    if (ranges.empty() || ranges.back().chain != chain) ranges.push_back({chain, c, c});
+    ranges.back().to = c + 1;
+  }
+  struct One { std::string seq; std::vector<int> del; };
+  std::vector<std::vector<One>> lists;
+  for (auto& r : ranges) {
+    std::set<std::string> seen;
+    std::vector<One> kept;
+    for (int row = 0; row < parsed.depth; ++row) {
+      One one{parsed.sequences[row].substr(r.from, r.to - r.from),
+              std::vector<int>(parsed.deletions[row].begin() + r.from, parsed.deletions[row].begin() + r.to)};
+      if (row > 0 && one.seq.find_first_not_of('-') == std::string::npos) continue;
+      if (seen.insert(one.seq).second) kept.push_back(std::move(one));
+    }
+    lists.push_back(std::move(kept));
+  }
+  int depth = 0;
+  for (auto& l : lists) depth = std::max(depth, (int)l.size());
+  A3m out; out.length = parsed.length; out.depth = depth;
+  for (int row = 0; row < depth; ++row) {
+    std::string seq; std::vector<int> del;
+    for (size_t k = 0; k < ranges.size(); ++k) {
+      const int w = ranges[k].to - ranges[k].from;
+      if (row < (int)lists[k].size()) { seq += lists[k][row].seq; del.insert(del.end(), lists[k][row].del.begin(), lists[k][row].del.end()); }
+      else { seq += std::string(w, '-'); del.insert(del.end(), w, 0); }
+    }
+    out.descriptions.push_back("row " + std::to_string(row)); out.raw.push_back(seq);
+    out.sequences.push_back(seq); out.deletions.push_back(del);
+  }
+  if (depth == parsed.depth && out.sequences == parsed.sequences) return parsed;
+  return out;
+}
+
 inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::string>* columnKinds,
                              int mainMsaCap = 0, const std::vector<int>* chainOfColumn = nullptr,
                              bool protenixUnpairedMsa = false, bool rf3ProfileMsa = false, bool if2ProfileMsa = false,
-                             int pairing = -1, const std::string* expectedQuery = nullptr) {   // (pairing: AF3's need_msa_pairing)
+                             int pairing = -1, const std::string* expectedQuery = nullptr,
+                             bool dedupUnpairedMsa = false) {   // (pairing: AF3's need_msa_pairing)
   auto codeOf = [&](const std::string& aligned, int column) {
     char ch = aligned[column];
     if (columnKinds == nullptr || (*columnKinds)[column] == "protein" ||
@@ -510,6 +554,10 @@ inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::
     const A3m* p = paired.ok ? &paired.a : nullptr;
     unpaired.a = pairedIntoUnpaired(unpaired.ok ? &unpaired.a : nullptr, p, chainOfColumn, columnKinds); unpaired.ok = true;
     if (profileBlock.ok) profileBlock.a = pairedIntoUnpaired(&profileBlock.a, p, chainOfColumn, columnKinds);
+  }
+  if (dedupUnpairedMsa) {
+    if (unpaired.ok) unpaired.a = dedupUnpaired(unpaired.a, chainOfColumn);
+    if (profileBlock.ok) profileBlock.a = dedupUnpaired(profileBlock.a, chainOfColumn);
   }
   if (rf3ProfileMsa && paired.ok) {   // (rf3: the profile over each chain's query, paired and unpaired rows - msa-features.js)
     profileBlock.a = pairedIntoUnpaired(profileBlock.ok ? &profileBlock.a : (unpaired.ok ? &unpaired.a : nullptr), &paired.a,

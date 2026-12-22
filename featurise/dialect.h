@@ -122,6 +122,17 @@ inline FamilyFlags familyFlagsOf(const DialectRow& r) {
   f.atomizedUnknownMsa = flag(r, "atomizedUnknownMsa");
   f.atomizedBackboneBonds = code(r, "atomizedBackboneBonds", {{"false", 0}, {"true", 1}, {"s:both", 2}});
   f.modifiedAsOneToken = flag(r, "modifiedAsOneToken");
+  f.mseToMet = flag(r, "mseToMet");
+  f.atomizeMse = flag(r, "atomizeMse");
+  f.dedupUnpairedMsa = flag(r, "dedupUnpairedMsa");
+  f.templatePrefilter = flag(r, "templatePrefilter");
+  {
+    std::string v = cell(r, "templateHitLetter");
+    if (v == "s:X" || v == "s:parent") f.templateHitLetter = v.substr(2);
+    else refuse(r, "templateHitLetter", v);
+  }
+  f.templateRealignWholeChain = flag(r, "templateRealignWholeChain");
+  f.templateRank = flag(r, "templateRank");
   f.entityKey = code(r, "entityKey", {{"s:letters", 0}, {"s:kind", 1}, {"s:residues", 2}, {"s:helico", 3}});
   f.chaiMsaFeatures = flag(r, "chaiMsaFeatures");
   const bool fused = cell(r, "fusedTemplateLayout") != "null";
@@ -222,7 +233,9 @@ inline const FamilyFlags& familyFor(const std::string& model) {
 inline bool featuriserOnlyKey(const std::string& key) {
   static const char* const only[] = {"protenixConformers", "boltz2ConformerSets", "intellifold2Conformers",
                                      "canonicalSmilesNames", "emptyTemplateGapAll", "unknownMasked", "ccdIdealConformers",
-                                     "protenixDnClass"};
+                                     "protenixDnClass",
+                                     "mseToMet", "atomizeMse", "dedupUnpairedMsa",
+                                     "templatePrefilter", "templateHitLetter", "templateRealignWholeChain", "templateRank"};
   for (const char* k : only) if (key == k) return true;
   return false;
 }

@@ -427,6 +427,75 @@ inline std::vector<std::pair<int, int>> alignPositions(const std::string& a, con
   return pairs;
 }
 
+// Needleman-Wunsch (+1 match, -1 mismatch, -1 gap) mirroring JAX template_policy.py global_align.
+inline std::vector<std::pair<int, int>> globalAlign(const std::string& a, const std::string& b) {
+  int n = (int)a.size(), m = (int)b.size();
+  if (n == 0 || m == 0) return {};
+  std::vector<int> score((size_t)(n + 1) * (m + 1), 0);
+  auto at = [&](int i, int j) -> int& { return score[(size_t)i * (m + 1) + j]; };
+  for (int i = 0; i <= n; ++i) at(i, 0) = -i;
+  for (int j = 0; j <= m; ++j) at(0, j) = -j;
+  for (int i = 1; i <= n; ++i)
+    for (int j = 1; j <= m; ++j)
+      at(i, j) = std::max({at(i - 1, j - 1) + (a[i - 1] == b[j - 1] ? 1 : -1),
+                           at(i - 1, j) - 1, at(i, j - 1) - 1});
+  std::vector<std::pair<int, int>> out;
+  int i = n, j = m;
+  while (i > 0 && j > 0) {
+    if (at(i, j) == at(i - 1, j - 1) + (a[i - 1] == b[j - 1] ? 1 : -1)) {
+      out.push_back({i - 1, j - 1});
+      --i; --j;
+    } else if (at(i, j) == at(i - 1, j) - 1) {
+      --i;
+    } else {
+      --j;
+    }
+  }
+  std::reverse(out.begin(), out.end());
+  return out;
+}
+
+inline std::string templateOldestDate(const std::string& text) {
+  const std::string tag = "_pdbx_audit_revision_history";
+  size_t pos = text.find(tag);
+  if (pos == std::string::npos) return {};
+  const size_t start = pos + tag.size();
+  const size_t end = std::min(text.size(), start + (size_t)4000);
+  auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+  std::string best;
+  for (size_t i = start; i + 10 <= end; ++i) {
+    if (text[i + 4] != '-' || text[i + 7] != '-') continue;
+    if (isDigit(text[i]) && isDigit(text[i + 1]) && isDigit(text[i + 2]) && isDigit(text[i + 3]) &&
+        isDigit(text[i + 5]) && isDigit(text[i + 6]) && isDigit(text[i + 8]) && isDigit(text[i + 9])) {
+      std::string d = text.substr(i, 10);
+      if (best.empty() || d < best) best = std::move(d);
+    }
+  }
+  return best;
+}
+
+inline bool looksLikeCif(const std::string& text);
+
+// (one-letter SEQRES of the template's protein chain, its oldest revision date), mirroring template_policy.py.
+inline std::pair<std::string, std::string> templateSeqres(const std::string& text, const std::string* chain,
+                                                          const std::string& hitLetter) {
+  TemplatePolicy read;
+  read.seqres = true;
+  read.arginines = false;
+  TemplateStructure s = looksLikeCif(text) ? residuesFromCif(text, chain, read) : chainResidues(text, chain, read);
+  std::string date = templateOldestDate(text);
+  if (s.residues.empty()) return {"", date};
+  if (hitLetter == "parent") return {s.sequence, date};
+  std::string seq;
+  seq.reserve(s.residues.size());
+  for (const auto& r : s.residues) {
+    if (r.resName == "MSE") seq += 'M';
+    else if (char one = oneLetter(r.resName)) seq += one;
+    else seq += 'X';
+  }
+  return {seq, date};
+}
+
 // a JS Map<number, number>, in insertion order (a re-set key keeps its place)
 struct IndexMap {
   std::vector<std::pair<int, int>> e;

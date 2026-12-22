@@ -40,7 +40,7 @@ struct CompAtom {
 struct CompBond { int from, to, order; };
 // a bond the job declares (bondedAtomPairs), by chain (asym, from 0), residue (from 1) and atom name
 struct BondEnd { int asym; int residue; bool hasAtom; std::string atom; };
-struct DeclaredBond { BondEnd from, to; };
+struct DeclaredBond { BondEnd from, to; bool metalc = false; };
 // the whole CCD bond graph, hydrogens included (rf3's declaredBondCharge; ccd-component.js graph)
 struct CompGraph {
   std::vector<std::string> names, elements; std::vector<bool> leaving;
@@ -70,6 +70,23 @@ inline std::string trimWs(const std::string& s) {
   return s.substr(a, b - a);
 }
 inline std::string upper(std::string s) { for (auto& c : s) c = (char)std::toupper((unsigned char)c); return s; }
+// Reverse-spreadsheet mmCIF chain ID order (alphafold3/structure/mmcif.py str_id_to_int_id):
+// A=1..Z=26, AA=27, BA=28..ZA=52, AB=53...
+inline int chainIdInt(const std::string& id) {
+  int output = 0, base = 1;
+  for (char c : id) {
+    output += (c - 'A' + 1) * base;
+    base *= 26;
+  }
+  return output;
+}
+// Overflow-safe comparator equivalent to str_id_to_int_id(a) < str_id_to_int_id(b) for any length.
+inline bool chainIdLess(const std::string& a, const std::string& b) {
+  if (a.size() != b.size()) return a.size() < b.size();
+  for (size_t i = a.size(); i-- > 0;)
+    if (a[i] != b[i]) return (unsigned char)a[i] < (unsigned char)b[i];
+  return false;
+}
 inline std::vector<std::string> splitLines(const std::string& text) {   // text.split(/\r?\n/)
   std::vector<std::string> out;
   size_t start = 0;
@@ -390,7 +407,7 @@ inline Component polymerResidue(const Component& comp, bool isTerminal, const st
   out.parent = comp.parent;
   out.type = comp.type;
   out.oneLetter = comp.oneLetter;
-  out.graph = comp.graph; out.standard = comp.standard;
+  out.graph = comp.graph; out.standard = comp.standard; out.fromUserCcd = comp.fromUserCcd;
   std::vector<int> renumbered(comp.atoms.size(), -1);
   int next = 0;
   for (size_t i = 0; i < comp.atoms.size(); ++i) {

@@ -83,10 +83,12 @@ class HelicoContactsTest(unittest.TestCase):
         job["helicoContacts"] = dict(pairs=[dict(residue1=["LEFT", 2], residue2=["RIGHT", 1], state="absent")])
         typed = self.export(self.prepare(job))
         del job["helicoContacts"]
-        raw = self.root / "contacts.txt"; raw.write_text("B:2 A:1 absent\n")
+        # Canonical reverse-spreadsheet chain sorting orders LEFT (len 4) before RIGHT (len 5),
+        # so LEFT is polymer ordinal A and RIGHT is polymer ordinal B.
+        raw = self.root / "contacts.txt"; raw.write_text("A:2 B:1 absent\n")
         plain = self.export(self.prepare(job), [f"--contacts={raw}"])
         self.assertEqual(typed["batch.contactState"], plain["batch.contactState"])
-        self.assertEqual(typed["batch.contactState"], (0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0))
+        self.assertEqual(typed["batch.contactState"], (0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
 
     def test_absent_map_is_distinct_from_empty_map(self):
         job = request()

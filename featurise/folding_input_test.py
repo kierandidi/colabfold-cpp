@@ -484,12 +484,13 @@ _condition_coordinate_1_atom.val2
                    bondedAtomTypes=['metalc'], bondedAtomOrders=['sing'])
         source = self.root / 'typed.json'
         source.write_text(json.dumps(job))
-        for port in ('af3', 'bioemu2'):
-            with self.subTest(port=port):
-                result = subprocess.run([str(BINARY), f'{port}-featurise', str(self.root / 'features'),
-                                         '--no-weights', '--family=af3', f'--job={source}'], capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('coordination', result.stderr)
+        result = subprocess.run([str(BINARY), 'bioemu2-featurise', str(self.root / 'features-bioemu2'),
+                                 '--no-weights', '--family=af3', f'--job={source}'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('coordination', result.stderr)
+        af3 = subprocess.run([str(BINARY), 'af3-featurise', str(self.root / 'features-af3'),
+                              '--no-weights', '--family=af3', f'--job={source}'], capture_output=True, text=True)
+        self.assertEqual(af3.returncode, 0, af3.stderr)
 
     def test_refusals(self):
         cases=[]

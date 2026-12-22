@@ -126,6 +126,7 @@ struct Entity {
   bool hasInlineMsa = false;
   OptText unpairedMsa, pairedMsa;
   std::optional<EntityTemplate> templ;
+  bool metalc = false;              // for type == "bond": coordination bond (bondedAtomTypes == "metalc")
 };
 
 struct BondRowEnd { std::string chain; int residue; bool hasAtom; std::string atom; };
@@ -191,7 +192,6 @@ inline std::optional<std::string> modificationProblem(const Modification& m, con
   if (code.empty()) return "Choose a modification";
   if (!ccdShaped(code) && std::find(userCodes.begin(), userCodes.end(), code) == userCodes.end())
     return "A CCD code is 1-5 letters or digits, like SEP or PTR, or a defined userCCD component";
-  if (code == "MSE") return "MSE is not supported yet: AF3 treats it as methionine rather than as a modified residue";
   if (!jsIsInteger(m.position) || m.position < 1) return "A position is a whole number, counting from 1";
   if (m.position > (double)sequence.size())
     return "Position " + jsNumber(m.position) + " is past the end of a " + std::to_string(sequence.size()) + "-residue sequence";
@@ -418,7 +418,7 @@ inline Expanded expandEntities(const std::vector<Entity>& entities) {
       return total - 1;
     };
     auto end = [&](const BondRowEnd& side) { return BondEnd{asymOf(side.chain), side.residue, side.hasAtom, side.atom}; };
-    x.bonds.push_back({end(parsed->first), end(parsed->second)});
+    x.bonds.push_back({end(parsed->first), end(parsed->second), e.metalc});
   }
   auto letterAsym = [](const std::string& letters) {
     int total = 0;
@@ -528,8 +528,9 @@ inline bool implicitBackboneLink(const std::string& kind, char letterA, char let
 
 // Typed bonds must not silently become ordinary covalent edges in any native
 // entrypoint. Orders are publication metadata; model features retain their
-// existing per-family bond encoding.
-inline void validateTypedBonds(const Json& job) {
+// existing per-family bond encoding. AF3-lineage JSON callers opt in to
+// `allowMetalc` so coordination bonds propagate typed (never as covalent edges).
+inline void validateTypedBonds(const Json& job, bool allowMetalc = false) {
   const auto* pairs = job.get("bondedAtomPairs");
   if (!Json::absent(pairs) && !pairs->isArray()) refuse("bondedAtomPairs must be a list");
   const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
@@ -540,7 +541,7 @@ inline void validateTypedBonds(const Json& job) {
       refuse(std::string(key) + " must match bondedAtomPairs");
     for (const auto& value : values->a) {
       if (std::string(key) == "bondedAtomTypes") {
-        if (!value.isString() || value.s != "covale")
+        if (!value.isString() || (value.s != "covale" && (!allowMetalc || value.s != "metalc")))
           refuse("Native folding does not yet encode coordination bonds; expected covale");
       } else if (!value.isString() || !std::set<std::string>{"?", "sing", "doub", "trip", "arom"}.count(value.s))
         refuse("Unsupported bondedAtomOrders value");
@@ -549,7 +550,8 @@ inline void validateTypedBonds(const Json& job) {
 }
 
 // (maxTemplates: a chain's templates read, the four a fold reads - more only for a training entry, --template-slots)
-inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTemplate>>* lifted = nullptr, size_t maxTemplates = 4) {
+inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTemplate>>* lifted = nullptr, size_t maxTemplates = 4,
+                       bool allowMetalc = false) {
   Json parsed;
   try { parsed = parseJson(text); } catch (const std::exception& e) { throw Refusal(std::string("that is not JSON: ") + e.what()); }
   if (lifted != nullptr) {          // af3/export-model.mjs: jobTemplates, then `delete body.templates`
@@ -605,7 +607,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   if (jobs.size() > 1) out.notes.push_back(std::to_string(jobs.size()) + " jobs in the file; loaded the first");
   static const Json emptyObject = [] { Json j; j.kind = Json::Object; return j; }();
   const Json& job = jobs[0]->isObject() ? *jobs[0] : emptyObject;
-  validateTypedBonds(job);
+  validateTypedBonds(job, allowMetalc);
   if (!Json::absent(job.get("userCCDPath")))
     refuse("userCCDPath points at a file beside the JSON, which this reader cannot open - inline it as userCCD");
   if (!Json::absent(job.get("userCCD")) && !job.get("userCCD")->isString()) refuse("userCCD is mmCIF text");
@@ -819,11 +821,84 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
         seen.push_back(id);
       }
   }
-  // ligands after polymers, the order the featuriser builds chains in (Array.prototype.sort is stable)
-  std::stable_sort(out.entities.begin(), out.entities.end(), [](const Entity& a, const Entity& b) {
-    auto lig = [](const Entity& e) { return e.type == "ligand" || e.type == "smiles"; };
-    return !lig(a) && lig(b);
-  });
+  // ligands after polymers, and within each group sort named chains in AlphaFold 3's reverse-spreadsheet order
+  // (structure.py with_sorted_chains -> mmcif.str_id_to_int_id), remapping lifted template chain indices to match.
+  {
+    struct IndexedEntity { Entity entity; std::vector<int> origPoly; };
+    std::vector<IndexedEntity> polymers, ligands;
+    int origPoly = 0;
+    for (auto& e : out.entities) {
+      const bool lig = e.type == "ligand" || e.type == "smiles";
+      IndexedEntity ie{std::move(e), {}};
+      if (!lig) {
+        const int copies = (int)ie.entity.copies;
+        ie.origPoly.resize(copies);
+        for (int c = 0; c < copies; ++c) ie.origPoly[c] = origPoly++;
+        polymers.push_back(std::move(ie));
+      } else {
+        ligands.push_back(std::move(ie));
+      }
+    }
+    auto sortGroup = [](std::vector<IndexedEntity>& group) {
+      bool allNamed = !group.empty();
+      for (auto& ie : group)
+        if (ie.entity.ids.size() != (size_t)ie.entity.copies || ie.entity.ids.empty()) { allNamed = false; break; }
+      if (!allNamed) return;
+      for (auto& ie : group) {
+        if (ie.entity.ids.size() <= 1) continue;
+        std::vector<size_t> order(ie.entity.ids.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+          return chainIdLess(ie.entity.ids[a], ie.entity.ids[b]);
+        });
+        std::vector<std::string> sortedIds;
+        std::vector<int> sortedOrig;
+        for (size_t idx : order) {
+          sortedIds.push_back(ie.entity.ids[idx]);
+          if (!ie.origPoly.empty()) sortedOrig.push_back(ie.origPoly[idx]);
+        }
+        ie.entity.ids = std::move(sortedIds);
+        if (!ie.origPoly.empty()) ie.origPoly = std::move(sortedOrig);
+      }
+      auto byFirst = [](const IndexedEntity& a, const IndexedEntity& b) {
+        return chainIdLess(a.entity.ids.front(), b.entity.ids.front());
+      };
+      std::stable_sort(group.begin(), group.end(), byFirst);
+      bool interleaved = false;
+      for (size_t i = 0; i + 1 < group.size(); ++i)
+        if (chainIdLess(group[i + 1].entity.ids.front(), group[i].entity.ids.back())) { interleaved = true; break; }
+      if (interleaved) {
+        std::vector<IndexedEntity> split;
+        for (auto& ie : group) {
+          for (size_t c = 0; c < ie.entity.ids.size(); ++c) {
+            IndexedEntity one;
+            one.entity = ie.entity;
+            one.entity.copies = 1;
+            one.entity.ids = {ie.entity.ids[c]};
+            if (!ie.origPoly.empty()) one.origPoly = {ie.origPoly[c]};
+            split.push_back(std::move(one));
+          }
+        }
+        std::stable_sort(split.begin(), split.end(), byFirst);
+        group = std::move(split);
+      }
+    };
+    sortGroup(polymers);
+    sortGroup(ligands);
+    if (lifted != nullptr && origPoly > 0) {
+      std::vector<int> newPolyOfOrig(origPoly, -1);
+      int next = 0;
+      for (auto& ie : polymers) for (int o : ie.origPoly) newPolyOfOrig[o] = next++;
+      for (auto& slot : *lifted) {
+        for (auto& jt : slot)
+          if (jt.chain >= 0 && jt.chain < origPoly && newPolyOfOrig[jt.chain] >= 0) jt.chain = newPolyOfOrig[jt.chain];
+        std::stable_sort(slot.begin(), slot.end(), [](const JobTemplate& a, const JobTemplate& b) { return a.chain < b.chain; });
+      }
+    }
+    out.entities.clear();
+    for (auto& ie : polymers) out.entities.push_back(std::move(ie.entity));
+    for (auto& ie : ligands) out.entities.push_back(std::move(ie.entity));
+  }
   std::vector<std::pair<std::string, int>> asymOfId;
   auto setAsym = [&](const std::string& id, int asym) {
     for (auto& [k, v] : asymOfId) if (k == id) { v = asym; return; }
@@ -841,8 +916,9 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
     for (auto& id : e.ids) setAsym(id, ligandAt++);
     if (e.ids.empty()) ligandAt += (int)e.copies;
   }
-  struct Pair { int fromAsym, fromResidue; std::string fromAtom; int toAsym, toResidue; std::string toAtom; };
+  struct Pair { int fromAsym, fromResidue; std::string fromAtom; int toAsym, toResidue; std::string toAtom; bool metalc = false; };
   std::vector<Pair> bonds;
+  const Json* bondTypes = job.get("bondedAtomTypes");
   if (const Json* pairs = job.get("bondedAtomPairs"); !Json::absent(pairs) && pairs->isArray()) {
     for (size_t index = 0; index < pairs->a.size(); ++index) {
       std::string where = "bondedAtomPairs[" + std::to_string(index) + "]";
@@ -865,6 +941,8 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
       Pair p;
       end(pair.a[0], "from", p.fromAsym, p.fromResidue, p.fromAtom);
       end(pair.a[1], "to", p.toAsym, p.toResidue, p.toAtom);
+      p.metalc = !Json::absent(bondTypes) && bondTypes->isArray() && index < bondTypes->a.size()
+                 && bondTypes->a[index].isString() && bondTypes->a[index].s == "metalc";
       bonds.push_back(p);
     }
   }
@@ -923,6 +1001,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
     Entity c;
     c.type = "bond";
     c.value = side(b.fromAsym, b.fromResidue, b.fromAtom) + " - " + side(b.toAsym, b.toResidue, b.toAtom);
+    c.metalc = b.metalc;
     out.entities.push_back(c);
   }
   // the constraints as rows with the page's letters (web/job-json.js; af3-any-model folding_input.py _parse_constraint)
