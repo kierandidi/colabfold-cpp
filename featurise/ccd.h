@@ -114,46 +114,110 @@ inline std::vector<std::string> cifFields(const std::string& line) {
   }
   return out;
 }
+// Split mmCIF text into `data_` blocks, ignoring `data_` lines inside `;...;` multiline text blocks.
+inline std::vector<std::string> splitCifDataBlocks(const std::string& text) {
+  std::vector<size_t> starts;
+  bool inSemi = false;
+  for (size_t at = 0; at < text.size();) {
+    size_t nl = text.find('\n', at);
+    size_t end = nl == std::string::npos ? text.size() : nl;
+    bool semi = at < end && text[at] == ';';
+    if (inSemi) {
+      if (semi) inSemi = false;
+    } else if (semi) {
+      inSemi = true;
+    } else if (end - at >= 5 && text.compare(at, 5, "data_") == 0) {
+      starts.push_back(at);
+    }
+    at = nl == std::string::npos ? text.size() : nl + 1;
+  }
+  std::vector<std::string> out;
+  for (size_t i = 0; i < starts.size(); ++i)
+    out.push_back(text.substr(starts[i], (i + 1 < starts.size() ? starts[i + 1] : text.size()) - starts[i]));
+  return out;
+}
 struct CifLoop { std::vector<std::string> columns; std::vector<std::vector<std::string>> rows; };
 inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
   CifLoop loop;
   std::vector<std::pair<std::string, std::string>> single;
   std::vector<std::string> fields;   // (the row so far: it may run over several lines)
-  bool inHeader = false, inBody = false;
+  bool inHeader = false, inBody = false, sawLoop = false, inSemi = false, captureSemi = false;
+  std::string pendingSingle, semiBuf;
   for (const auto& line : splitLines(text)) {
+    const bool semi = !line.empty() && line[0] == ';';
+    if (inSemi) {
+      if (semi) {
+        inSemi = false;
+        if (captureSemi) {
+          const std::string value = trimWs(semiBuf);
+          semiBuf.clear();
+          captureSemi = false;
+          if (!pendingSingle.empty()) {
+            single.emplace_back(pendingSingle, value);
+            pendingSingle.clear();
+          } else {
+            fields.push_back(value);
+            inBody = true;
+            if (fields.size() > loop.columns.size()) break;
+            if (fields.size() == loop.columns.size()) { loop.rows.push_back(fields); fields.clear(); }
+          }
+        }
+      } else if (captureSemi) {
+        if (!semiBuf.empty()) semiBuf += '\n';
+        semiBuf += line;
+      }
+      continue;
+    }
+    if (semi) {
+      inSemi = true;
+      captureSemi = inHeader && (!pendingSingle.empty() || single.empty());
+      if (captureSemi) semiBuf = line.substr(1);
+      continue;
+    }
     std::string trimmed = trimWs(line);
     if (trimmed.compare(0, prefix.size() + 1, prefix + ".") == 0) {
       if (inBody) break;
+      pendingSingle.clear();
       std::string rest = trimmed.substr(prefix.size() + 1);
-      std::vector<std::string> parts;                       // .split(/\s+/)
-      {
-        size_t i = 0, start = 0;
-        for (; i <= rest.size(); ++i) {
-          if (i == rest.size() || std::isspace((unsigned char)rest[i])) {
-            parts.push_back(rest.substr(start, i - start));
-            while (i < rest.size() && std::isspace((unsigned char)rest[i])) ++i;
-            start = i;
-            if (i == rest.size()) break;
-            --i;
-          }
-        }
+      std::vector<std::string> parts;
+      for (auto& f : cifFields(rest)) {
+        if (f[0] == '#') break;
+        parts.push_back(f);
       }
+      if (parts.empty()) continue;
       loop.columns.push_back(parts[0]);
-      if (parts.size() > 1 && parts[1][0] != '#') {
+      if (parts.size() > 1) {
         std::string joined;
         for (size_t k = 1; k < parts.size(); ++k) joined += (k > 1 ? " " : "") + parts[k];
-        single.emplace_back(parts[0], joined);
+        single.emplace_back(parts[0], stripQuotes(joined));
+      } else if (!sawLoop) {
+        pendingSingle = parts[0];
       }
       inHeader = true;
       continue;
     }
-    if (!inHeader || trimmed.empty() || trimmed[0] == '#') continue;   // (a blank line or a comment does not end a loop)
+    if (trimmed.empty() || trimmed[0] == '#') continue;   // (a blank line or a comment does not end a loop)
     const std::string keyword = upper(trimmed.substr(0, 5));
-    if (keyword == "LOOP_") {
-      if (inBody) break;
+    const bool isLoop = keyword == "LOOP_" && (trimmed.size() == 5 || std::isspace((unsigned char)trimmed[5]));
+    const bool isData = keyword == "DATA_";
+    if (!inHeader) {
+      if (isLoop) sawLoop = true;
+      else if (isData || trimmed[0] == '_') sawLoop = false;
       continue;
     }
-    if (trimmed[0] == '_' || keyword == "DATA_") break;
+    if (isLoop) {
+      if (inBody) break;
+      sawLoop = true;
+      continue;
+    }
+    if (trimmed[0] == '_' || isData) break;
+    if (!pendingSingle.empty()) {
+      auto nextFields = cifFields(trimmed);
+      if (!nextFields.empty() && nextFields[0][0] != '#')
+        single.emplace_back(pendingSingle, stripQuotes(nextFields[0]));
+      pendingSingle.clear();
+      continue;
+    }
     if (!single.empty()) continue;
     for (auto& f : cifFields(trimmed)) {
       if (f[0] == '#') break;
@@ -163,6 +227,8 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
     if (fields.size() > loop.columns.size()) break;
     if (fields.size() == loop.columns.size()) { loop.rows.push_back(fields); fields.clear(); }
   }
+  if (inSemi && captureSemi)
+    throw std::runtime_error(prefix + " has an unterminated mmCIF semicolon text block");
   if (!fields.empty())
     throw std::runtime_error(prefix + " row " + std::to_string(loop.rows.size() + 1) + " does not have one value for each of the " + std::to_string(loop.columns.size()) + " columns");
   if (loop.rows.empty() && !single.empty()) {
@@ -170,27 +236,71 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
     for (auto& item : loop.columns) {
       std::string v;
       for (auto& [k, val] : single) if (k == item) { v = val; break; }
-      row.push_back(stripQuotes(v));
+      row.push_back(v);
     }
     loop.rows.push_back(row);
   }
   return loop;
 }
-// text.match(/<key>\s+(\S+)/)?.[1]?.replace(/['"]/g, ""); "" when absent
+// Read a non-looped mmCIF tag's value, skipping # comments, loop headers, and `;...;` multiline text blocks; "" when absent.
 inline std::string cifValue(const std::string& text, const std::string& key) {
-  size_t at = 0;
-  while ((at = text.find(key, at)) != std::string::npos) {
-    size_t i = at + key.size();
-    size_t ws = i;
-    while (i < text.size() && std::isspace((unsigned char)text[i])) ++i;
-    if (i > ws && i < text.size()) {
-      size_t j = i;
-      while (j < text.size() && !std::isspace((unsigned char)text[j])) ++j;
-      std::string v;
-      for (char c : text.substr(i, j - i)) if (c != '\'' && c != '"') v += c;
-      return v;
+  const auto lines = splitLines(text);
+  enum State { Top, LoopHeader, LoopBody } state = Top;
+  bool inSemi = false;
+  for (size_t li = 0; li < lines.size(); ++li) {
+    const std::string& line = lines[li];
+    const bool semi = !line.empty() && line[0] == ';';
+    if (inSemi) {
+      if (semi) inSemi = false;
+      continue;
     }
-    at += 1;
+    if (semi) {
+      inSemi = true;
+      if (state == LoopHeader) state = LoopBody;
+      continue;
+    }
+    std::string trimmed = trimWs(line);
+    if (trimmed.empty() || trimmed[0] == '#') continue;
+    const std::string keyword = upper(trimmed.substr(0, 5));
+    const bool isLoop = keyword == "LOOP_" && (trimmed.size() == 5 || std::isspace((unsigned char)trimmed[5]));
+    if (isLoop) { state = LoopHeader; continue; }
+    if (keyword == "DATA_") { state = Top; continue; }
+    if (trimmed[0] != '_') {
+      if (state == LoopHeader) state = LoopBody;
+      continue;
+    }
+    std::vector<std::string> fields;
+    for (auto& f : cifFields(trimmed)) {
+      if (f[0] == '#') break;
+      fields.push_back(f);
+    }
+    if (fields.empty()) continue;
+    if (state == LoopHeader && fields.size() == 1) continue;
+    state = Top;
+    if (fields[0] != key) continue;
+    if (fields.size() >= 2) return stripQuotes(fields[1]);
+    for (size_t nj = li + 1; nj < lines.size(); ++nj) {
+      const std::string& next = lines[nj];
+      if (!next.empty() && next[0] == ';') {
+        std::string block = next.substr(1);
+        bool closed = false;
+        for (size_t nk = nj + 1; nk < lines.size(); ++nk) {
+          if (!lines[nk].empty() && lines[nk][0] == ';') { closed = true; break; }
+          if (!block.empty()) block += '\n';
+          block += lines[nk];
+        }
+        if (!closed) throw std::runtime_error(key + " has an unterminated mmCIF semicolon text block");
+        return trimWs(block);
+      }
+      std::string nextTrimmed = trimWs(next);
+      if (nextTrimmed.empty() || nextTrimmed[0] == '#') continue;
+      const std::string nextKw = upper(nextTrimmed.substr(0, 5));
+      const bool nextLoop = nextKw == "LOOP_" && (nextTrimmed.size() == 5 || std::isspace((unsigned char)nextTrimmed[5]));
+      if (nextTrimmed[0] == '_' || nextLoop || nextKw == "DATA_") break;
+      auto nextFields = cifFields(nextTrimmed);
+      if (!nextFields.empty() && nextFields[0][0] != '#') return stripQuotes(nextFields[0]);
+      break;
+    }
   }
   return "";
 }
@@ -350,26 +460,13 @@ inline Component parseCcdComponent(const std::string& text, bool annotated = fal
   }
   std::string letter = cifValue(text, "_chem_comp.one_letter_code");
   if (!letter.empty() && letter != "?" && letter != ".") c.oneLetter = upper(letter);
-  // a glycan by its dictionary type, /\bsaccharide\b/ on the lowercased value (quoted, usually)
-  const std::string key = "_chem_comp.type";
-  for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + 1)) {
-    size_t i = at + key.size(), ws = i;
-    while (i < text.size() && std::isspace((unsigned char)text[i])) ++i;
-    if (i == ws || i >= text.size()) continue;
-    std::string v;
-    size_t close = (text[i] == '"' || text[i] == '\'') ? text.find(text[i], i + 1) : std::string::npos;
-    if (close != std::string::npos) {
-      v = text.substr(i + 1, close - i - 1);
-    } else {   // (unquoted, or a quote never closed: the regex's \S+ arm)
-      size_t j = i;
-      while (j < text.size() && !std::isspace((unsigned char)text[j])) ++j;
-      v = text.substr(i, j - i);
-    }
+  // a glycan by its dictionary type, /\bsaccharide\b/ on the lowercased value
+  if (!type.empty()) {
+    std::string v = type;
     for (auto& ch : v) ch = (char)std::tolower((unsigned char)ch);
     auto word = [](char ch) { return std::isalnum((unsigned char)ch) || ch == '_'; };
     for (size_t s = v.find("saccharide"); s != std::string::npos; s = v.find("saccharide", s + 1))
       if ((s == 0 || !word(v[s - 1])) && (s + 10 >= v.size() || !word(v[s + 10]))) { c.glycan = true; break; }
-    break;
   }
   return c;
 }

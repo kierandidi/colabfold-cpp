@@ -489,7 +489,11 @@ inline Af2Export exportAf2(const Args& args) {
     for (auto& c : chains) o.chainLengths.push_back((int)c.size());
     o.chainSequences = chains;
   }
-  o.recycles = (int)jsNumberOf(args.option("recycles", "3"));
+  const std::string recArg = args.option("recycles", "3");
+  const double recVal = jsNumberOf(recArg);
+  if (!jsIsInteger(recVal) || recVal < 0 || recVal > 1e9)
+    throw std::runtime_error("invalid --recycles=" + recArg + " (expected a non-negative integer)");
+  o.recycles = (int)recVal;
   const size_t slotCount = std::max({specs.size(), jobTemplates.size(), size_t(!searchChains.empty())});
   o.maxMsa = af2MsaLimit(args, slotCount != 0);
   o.maxExtra = (int)jsNumberOf(args.option("max-extra", "1024"));
