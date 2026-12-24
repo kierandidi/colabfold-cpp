@@ -439,6 +439,40 @@ inline void appendChainIds(std::vector<std::string>& ids, size_t count) {
     ids.push_back(l);
   }
 }
+inline std::string standardResidueCcd(const std::string& kind, char letter) {
+  static const std::map<char, std::string> protein3 = {
+      {'A', "ALA"}, {'R', "ARG"}, {'N', "ASN"}, {'D', "ASP"}, {'C', "CYS"}, {'Q', "GLN"}, {'E', "GLU"}, {'G', "GLY"},
+      {'H', "HIS"}, {'I', "ILE"}, {'L', "LEU"}, {'K', "LYS"}, {'M', "MET"}, {'F', "PHE"}, {'P', "PRO"}, {'S', "SER"},
+      {'T', "THR"}, {'W', "TRP"}, {'Y', "TYR"}, {'V', "VAL"}, {'X', "UNK"}};
+  if (kind == "protein") {
+    auto it = protein3.find(letter);
+    return it == protein3.end() ? "UNK" : it->second;
+  }
+  if (kind == "dna") return std::string("D") + (std::string("ACGTN").find(letter) != std::string::npos ? letter : 'N');
+  return std::string(1, std::string("ACGUN").find(letter) != std::string::npos ? letter : 'N');
+}
+
+inline std::vector<std::string> fullPolymerCcdResidues(const Expanded& x, size_t chainIdx) {
+  auto it = x.proteinContexts.find((int)chainIdx);
+  if (it != x.proteinContexts.end()) return it->second.residues;
+  const std::string& seq = x.chains[chainIdx];
+  const std::string& kind = x.chainKinds[chainIdx];
+  std::vector<std::string> out(seq.size());
+  for (size_t i = 0; i < seq.size(); ++i) out[i] = standardResidueCcd(kind, seq[i]);
+  for (const auto& m : x.modifications)
+    if (m.chain == (int)chainIdx && m.position >= 1 && m.position <= (double)seq.size())
+      out[(size_t)m.position - 1] = m.code;
+  return out;
+}
+
+inline std::string ligandSignature(const LigandRef& r) {
+  if (r.kind == LigandRef::Smiles) return "S:" + r.smiles;
+  if (r.kind == LigandRef::Code) return "C:" + r.code;
+  std::string out = "M:";
+  for (size_t i = 0; i < r.codes.size(); ++i) out += (i ? "," : "") + r.codes[i];
+  return out;
+}
+
 inline Expanded expandEntities(const std::vector<Entity>& entities) {
   if (auto p = entitiesProblem(entities)) throw Refusal(*p);
   Expanded x;
