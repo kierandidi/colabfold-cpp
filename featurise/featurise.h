@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -64,6 +65,11 @@ struct ModifiedSpan {
 };
 
 struct FeaturiseOptions {
+  bool useRegisteredGlycans = false;
+  std::map<std::pair<int, int>, std::set<std::string>> observedLigandAtoms;
+  bool separateSmilesEntities = false;
+  std::map<std::pair<int, int>, char> msaLetters;
+  std::vector<int> profileDepths;  // authored row counts before padding chains to equal depth
   std::vector<Component> ligands;                 // resolved components (a chain of several: ligandChain)
   struct Mod { int chain; int position; Component component; };
   std::vector<Mod> modifications;
@@ -106,6 +112,8 @@ struct FeaturiseOptions {
   bool ligandResidueRestype = false;              // rosettafold3: a ligand token's restype is its residue name's (featurise.js)
   bool ligandMsaUnk = false;                      // boltz2: a ligand token's MSA query row the protein UNK, not the gap
   bool proteinOnlyMsa = false, zeroDeletions = false, profileOverAllRows = false;   // boltz2 (rf3: the first): featurise.js
+  bool cyclicFromTerminalBonds = false;           // boltz2: derive cyclic period from same-chain first/last residue bonds
+  std::vector<int> cyclicPeriods;                 // optional explicit per-polymer-chain cyclic periods (combined via max)
   bool atomizeLigandBonded = false, declaredBondCharge = false;   // rosettafold3 (atomworks): featurise.js
   // (chain, position): standard residues atomised as rosettafold3 atomises one for its ligand bond, in their own chain -
   // RF3's training (atomworks' RandomAtomizeResidues; train-rf3 through af3-featurise --atomize)
@@ -152,6 +160,7 @@ struct Batch {
   std::vector<int> residueOfToken; std::vector<float> chainOfResidue;
   std::vector<int> chiralKeys;                     // rf3's chiral plane-pair keys, dense slots four at a time (chiralKeysOf)
   std::vector<int> isDna, isRna, isLigand, isModified;
+  std::vector<int> cyclicPeriod;                   // boltz2's per-token cyclic period (0 where non-cyclic; empty when none)
   // chai1's per-cell database and IsPairedMSA, sequences x tokens (chai_msa.h, chai-lab's own); empty for the rest
   std::vector<int> msaSource, msaPaired;
   bool msaPairedBits = false;                      // msaPaired rides in the pool's packed cells (Boltz-2's, drawn per pass)
@@ -315,6 +324,44 @@ inline std::vector<std::set<int>> declaredLigandLeavingAtoms(int chainCount, con
   }
   return out;
 }
+inline bool registeredGlycan(const std::string& code) {
+  static constexpr std::string_view ids[] = {
+#include "glycans.inc"
+  };
+  return std::binary_search(std::begin(ids), std::end(ids), std::string_view(code));
+}
+
+// Omit only an unobserved terminal leaving atom displaced by an authored double bond.
+inline void dropDisplacedAtoms(const Component& ligand, const CompPart& part, int asym, int residue,
+                               const std::set<std::string>& observed, const FeaturiseOptions& o, std::set<int>& drop) {
+  std::set<std::string> endpoints;
+  for (const auto* bonds : {&o.bonds, &o.coordinationBonds}) for (const auto& bond : *bonds)
+    for (const auto* end : {&bond.from, &bond.to})
+      if (end->asym == asym && end->residue == residue) endpoints.insert(end->atom);
+  for (const auto& bond : o.bonds) {
+    if (bond.linkOrder != 2) continue;
+    for (const auto* end : {&bond.from, &bond.to}) {
+      if (end->asym != asym || end->residue != residue) continue;
+      int candidate = -1;
+      for (const auto& edge : ligand.bonds) {
+        if (edge.order != 2 || edge.from < part.from || edge.from >= part.from + part.count) continue;
+        int other = ligand.atoms[edge.from].name == end->atom ? edge.to :
+                    ligand.atoms[edge.to].name == end->atom ? edge.from : -1;
+        if (other < 0 || !ligand.atoms[other].leaving) continue;
+        const auto& name = ligand.atoms[other].name;
+        if (observed.count(name) || endpoints.count(name)) continue;
+        if (std::count_if(ligand.bonds.begin(), ligand.bonds.end(), [other](const CompBond& b) {
+              return b.from == other || b.to == other;
+            }) != 1) continue;
+        if (candidate >= 0) throw std::runtime_error("Ambiguous terminal leaving atom at " + part.code + ":" + end->atom);
+        candidate = other;
+      }
+      if (candidate >= 0 && !drop.insert(candidate).second)
+        throw std::runtime_error("Two links displace the same atom of " + part.code);
+    }
+  }
+}
+
 // Ordinary JSON keeps AF3's O1 rule; authored glycans lose O1 only at a linked anomeric C1.
 inline std::vector<Component> glycanO1Leaving(int chainCount, const std::vector<Component>& ligands, const FeaturiseOptions& o) {
   std::vector<BondEnd> bonded;
@@ -329,7 +376,11 @@ inline std::vector<Component> glycanO1Leaving(int chainCount, const std::vector<
     if (parts.empty()) parts.push_back({l.code, 0, (int)l.atoms.size(), l.glycan});
     std::set<int> drop;
     for (size_t p = 0; p < parts.size(); ++p) {
-      if (!parts[p].glycan) continue;
+      if (!o.observedLigandAtoms.empty()) {
+        auto it = o.observedLigandAtoms.find({asym, (int)p + 1});
+        if (it != o.observedLigandAtoms.end()) dropDisplacedAtoms(l, parts[p], asym, (int)p + 1, it->second, o, drop);
+      }
+      if (!(o.useRegisteredGlycans ? registeredGlycan(parts[p].code) : parts[p].glycan)) continue;
       bool oxygenBonded = false, carbonBonded = false;
       for (const auto& e : bonded) if (e.asym == asym && (parts.size() == 1 || e.residue == (int)p + 1)) {
         oxygenBonded |= e.atom == "O1";
@@ -586,8 +637,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
     for (auto& x : o.modifications) {
       if (x.component.code != "MSE") { met.modifications.push_back(x); continue; }
-      if (x.chain >= 0 && x.chain < (int)polymers.size() && x.position >= 1 && x.position <= (int)polymers[x.chain].size())
+      if (x.chain >= 0 && x.chain < (int)polymers.size() && x.position >= 1 && x.position <= (int)polymers[x.chain].size()) {
+        if (o.ccdRestype) met.msaLetters[{x.chain, x.position - 1}] = polymers[x.chain][x.position - 1];
         polymers[x.chain][x.position - 1] = 'M';
+      }
       toSd(x.chain, x.position);
     }
     // ...and an MSE ligand is a MET ligand, its atoms in MSE's order with the selenium SD, a sulphur (protenix's
@@ -634,11 +687,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   int ligandTokens = 0;
   // protenix and OpenDDE tokenise a ligand that is a standard residue - Protenix's STD_RESIDUES: the twenty amino acids
   // and UNK, A G C U N, DA DG DC DT DN - whose CCD type is a polymer's as that residue, one token (tokenizer.py). A
-  // bonded one stays atomised here: one token cannot say which atom the bond is on, and the bond comes apart
-  // (featurise.js freeResidue)
+  // bonded residue also keeps its named atom endpoint within the token.
   auto freeResidue = [&](size_t k) {
     if (!o.ccdLigandRestype || !ligands[k].residues.empty() || ligands[k].smiles || ligands[k].atoms.size() > (size_t)DENSE) return false;
-    for (auto& bond : o.bonds) if (bond.from.asym == (int)(chains.size() + k) || bond.to.asym == (int)(chains.size() + k)) return false;
     const std::string& code = ligands[k].code;
     const bool standard = parentLetter(code, "protein") || parentLetter(code, "rna") || parentLetter(code, "dna")
                        || code == "UNK" || code == "N" || code == "DN";
@@ -662,7 +713,16 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   auto nonMetal = [&](const BondEnd& l) {
     static const std::set<int> elements = {5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 53};
     const size_t at = l.asym - chains.size();
-    if (at < ligands.size()) for (auto& a : ligands[at].atoms) if (a.name == l.atom) return elements.count(a.element) > 0;
+    if (at >= ligands.size()) return false;
+    const auto& lig = ligands[at];
+    size_t lo = 0, hi = lig.atoms.size();
+    if (!lig.residues.empty()) {
+      if (l.residue < 1 || l.residue > (int)lig.residues.size()) return false;
+      const auto& part = lig.residues[l.residue - 1];
+      lo = (size_t)std::max(0, part.from);
+      hi = std::min(lig.atoms.size(), lo + (size_t)std::max(0, part.count));
+    }
+    for (size_t k = lo; k < hi; ++k) if (lig.atoms[k].name == l.atom) return elements.count(lig.atoms[k].element) > 0;
     return false;
   };
   if (o.atomizeLigandBonded || o.atomizedBackboneBonds == 2)
@@ -673,6 +733,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       if (!(p.asym < (int)chains.size()) || !(l.asym >= (int)chains.size())) continue;
       if (o.atomizeLigandBonded) ligandBonded.push_back({p.asym, p.residue, l.asym});
       else if (!p.hasAtom || p.atom.empty() || !nonMetal(l)) continue;   // (a bond that names no atom of it needs the whole token)
+      if (o.atomizedBackboneBonds == 2 && ((p.atom == "N" && l.atom == "C") || (p.atom == "C" && l.atom == "N") ||
+          (p.atom == "P" && l.atom == "O3'") || (p.atom == "O3'" && l.atom == "P"))) continue;
       if (modificationOf.count({p.asym, p.residue})) continue;
       if (p.residue < 1 || p.residue > (int)chains[p.asym].size()) continue;
       std::string code = standardCode(kinds[p.asym], chains[p.asym][p.residue - 1]);
@@ -948,6 +1010,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     identity += "|";
     for (size_t k = 0; k < given.bonds.size(); ++k)
       identity += (k ? "," : "") + std::to_string(given.bonds[k].from) + "-" + std::to_string(given.bonds[k].to) + ":" + std::to_string(given.bonds[k].order);
+    if (given.smiles && o.separateSmilesEntities) identity += "|chain:" + std::to_string(index);
     int entity = -1;
     for (size_t k = 0; k < entityOfLigand.size(); ++k) if (entityOfLigand[k] == identity) entity = (int)k;
     if (entity < 0) { entity = (int)entityOfLigand.size(); entityOfLigand.push_back(identity); }
@@ -980,8 +1043,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         if ((int)atom >= parts[p].from && (int)atom < parts[p].from + parts[p].count) { part = (int)p; break; }
       b.aatype[t] = UNK_AATYPE; b.residueIndex[t] = part + 1; b.tokenIndex[t] = t + 1;
       if (o.atomizedUnknownRestype == 4 && !ligand.smiles)   // (openbind0 types every token by its residue name: a free GLU's too)
-        for (const char* kind : {"protein", "rna", "dna"})
-          if (char letter = parentLetter(parts[part].code, kind)) b.aatype[t] = parentAatype(kind, letter);
+        b.aatype[t] = residueNameRestype(parts[part].code);
       if (o.ligandResidueRestype && !ligand.smiles) b.aatype[t] = residueNameRestype(parts[part].code);   // (rosettafold3: featurise.js)
       b.asymId[t] = asym; b.entityId[t] = polymerEntities + entity + 1; b.symId[t] = copy; b.seqMask[t] = 1;
       int flat = t * DENSE;
@@ -1015,7 +1077,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       const CompPart* part = parts.size() == 1 ? &parts[0] : (e.residue - 1 >= 0 && e.residue - 1 < (int)parts.size() ? &parts[e.residue - 1] : nullptr);
       if (!part) throw std::runtime_error(where + ": " + ligand.code + " has no residue " + std::to_string(e.residue));
       for (int k = 0; k < part->count; ++k)
-        if (e.hasAtom && ligand.atoms[part->from + k].name == e.atom) return ligandStart[li] + part->from + k;
+        if (e.hasAtom && ligand.atoms[part->from + k].name == e.atom) return ligandStart[li] + (freeResidue(li) ? 0 : part->from + k);
       throw std::runtime_error(where + ": " + part->code + " has no atom " + (e.hasAtom ? e.atom : "undefined"));
     }
     if (e.residue < 1 || e.residue > (int)chains[e.asym].size())
@@ -1159,8 +1221,35 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     else if (rf3Atomized) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)
     else continue;
+    if (o.atomizedBackboneBonds == 2 && ((!fl && !isAtomizedPolymerEnd(f, true)) || (!tl && !isAtomizedPolymerEnd(t, true)))) continue;
     if (added && from == to) continue;
     declared.push_back({from, to, 5, added});
+  }
+  // Boltz-2 cyclic conditioning: derive period from same-chain first/last residue links on chains longer than two
+  // residues, combined with any explicit per-chain periods via max (boltz data/feature/featurizerv2.py).
+  if (o.cyclicFromTerminalBonds || !o.cyclicPeriods.empty()) {
+    std::vector<int> periodByChain(chains.size(), 0);
+    for (size_t c = 0; c < chains.size() && c < o.cyclicPeriods.size(); ++c)
+      if (o.cyclicPeriods[c] > 0) periodByChain[c] = o.cyclicPeriods[c];
+    if (o.cyclicFromTerminalBonds) {
+      for (const auto& bond : o.bonds) {
+        const BondEnd &f = bond.from, &t = bond.to;
+        if (isLigandEnd(f) || isLigandEnd(t) || f.asym != t.asym || f.asym < 0 || f.asym >= (int)chains.size()) continue;
+        const int resNum = (int)chains[f.asym].size();
+        if (resNum <= 2) continue;
+        if ((f.residue == 1 && t.residue == resNum) || (t.residue == 1 && f.residue == resNum))
+          periodByChain[f.asym] = std::max(periodByChain[f.asym], resNum);
+      }
+    }
+    bool anyCyclic = false;
+    for (int p : periodByChain) if (p > 0) { anyCyclic = true; break; }
+    if (anyCyclic) {
+      b.cyclicPeriod.assign(tokens, 0);
+      for (int t = 0; t < polymerTokens; ++t) {
+        const int r = b.residueOfToken[t];
+        if (r >= 0) b.cyclicPeriod[t] = periodByChain[chainOfResidue[r]];
+      }
+    }
   }
   // protenix and OpenDDE bond a terminal ACE or NME cap to its chain (_add_bonds_to_terminal_residues), and keep that as
   // a token bond, declared or not
@@ -1349,6 +1438,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     if (span.oneToken && !span.bonds.empty()) selfBonds.push_back({span.from, span.bonds.back().order});
   bool anyBond = !declared.empty() || !selfBonds.empty();
   for (auto& g : bondedGroups) if (!g.bonds->empty()) anyBond = true;
+  if (!anyBond && (o.atomizedBackboneBonds == 1 || o.atomizedBackboneBonds == 2) && !b.modifiedSpans.empty()) anyBond = true;
   if (anyBond) {
     b.hasBonds = true;
     b.bondMatrix.assign((size_t)tokens * tokens, 0);
@@ -1367,6 +1457,30 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       if (o.symmetriseBonds || d.bothWays) set(d.to, d.from, d.order);
     }
     if (o.atomizedBackboneBonds == 1 || o.atomizedBackboneBonds == 2) {
+      auto modelPosRes = [&](int r) {
+        const int asym = chainOfResidue[r];
+        auto it = o.modelResidueNumbers.find(asym + 1);
+        const int local = withinChain[r];
+        return it != o.modelResidueNumbers.end() && local >= 0 && local < (int)it->second.size()
+             ? it->second[local] : local + 1;
+      };
+      auto adjacentInModel = [&](int r1, int r2) {
+        return r1 >= 0 && r2 >= 0 && r1 < residueCount && r2 < residueCount &&
+               chainOfResidue[r1] == chainOfResidue[r2] && modelPosRes(r2) == modelPosRes(r1) + 1;
+      };
+      std::set<std::pair<int, int>> declaredPairs;
+      for (const auto& d : declared)
+        declaredPairs.insert({std::min(d.from, d.to), std::max(d.from, d.to)});
+      auto link = [&](int a, int c) {
+        if (a < 0 || c < 0 || a >= tokens || c >= tokens || a == c) return;
+        if (declaredPairs.count({std::min(a, c), std::max(a, c)})) return;
+        b.bondMatrix[(size_t)a * tokens + c] = 1; b.bondMatrix[(size_t)c * tokens + a] = 1;
+        b.bondOrderMatrix[(size_t)a * tokens + c] = 1; b.bondOrderMatrix[(size_t)c * tokens + a] = 1;
+      };
+      auto spanOf = [&](int r) -> const ModifiedSpan* {
+        for (auto& s : b.modifiedSpans) if (s.residue == r) return &s;
+        return nullptr;
+      };
       for (auto& span : b.modifiedSpans) {
         auto slotOf = [&](const std::string& name) {
           for (size_t k = 0; k < span.atoms.size(); ++k) if (span.atoms[k].name == name) return (int)k;
@@ -1374,19 +1488,12 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         };
         bool nucleic = residues[span.residue].kind != "protein";
         int nitrogen = slotOf(nucleic ? "P" : "N"), carbon = slotOf(nucleic ? "O3'" : "C");
-        auto sameChain = [&](int r) { return r >= 0 && r < residueCount && chainOfResidue[r] == chainOfResidue[span.residue]; };
-        auto link = [&](int a, int c) {
-          if (a < 0 || c < 0 || a >= tokens || c >= tokens) return;
-          b.bondMatrix[(size_t)a * tokens + c] = 1; b.bondMatrix[(size_t)c * tokens + a] = 1;
-          b.bondOrderMatrix[(size_t)a * tokens + c] = 1; b.bondOrderMatrix[(size_t)c * tokens + a] = 1;
-        };
-        auto spanOf = [&](int r) -> const ModifiedSpan* {
-          for (auto& s : b.modifiedSpans) if (s.residue == r) return &s;
-          return nullptr;
-        };
         const bool both = o.atomizedBackboneBonds == 2;
-        if (!both && nitrogen >= 0 && sameChain(span.residue - 1) && spanOf(span.residue - 1) == nullptr) link(span.from - 1, span.from + nitrogen);
-        if (carbon >= 0 && sameChain(span.residue + 1) && (!both || spanOf(span.residue + 1) != nullptr)) {
+        if (!both && nitrogen >= 0 && adjacentInModel(span.residue - 1, span.residue) &&
+            spanOf(span.residue - 1) == nullptr)
+          link(span.from - 1, span.from + nitrogen);
+        if (carbon >= 0 && adjacentInModel(span.residue, span.residue + 1) &&
+            (!both || spanOf(span.residue + 1) != nullptr)) {
           const ModifiedSpan* next = spanOf(span.residue + 1);
           int into = 0;
           if (next) {
@@ -1504,6 +1611,11 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (int t = 0; t < tokens; ++t) { b.asymId[t] = rank(every, name[t]); b.symId[t] = rank(ofEntity[b.entityId[t]], name[t]); }
   }
   std::vector<int> queryRow = b.aatype;
+  if (!o.msaLetters.empty()) for (int t = 0; t < polymerTokens; ++t) {
+    const int r = b.residueOfToken[t];
+    auto it = o.msaLetters.find({chainOfResidue[r], withinChain[r]});
+    if (it != o.msaLetters.end()) queryRow[t] = aatypeFor(it->second);
+  }
   // (ccdRestype changes the token's restype, not the alignment: the query row keeps the chain's own residue)
   if (o.ccdRestype || ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3 || o.atomizedUnknownRestype == 4) && !o.atomizedUnknownMsa))
     for (auto& span : b.modifiedSpans) {
@@ -1591,7 +1703,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   };
   auto ownProfile = [&](int t) { return nucleicToken[t] && (msaColumnOfToken[t] < 0 || o.proteinOnlyMsa); };
   std::map<int, int> depthOfChain;
-  for (int t = 0; t < polymerTokens; ++t) {
+  if (o.profileDepths.empty()) for (int t = 0; t < polymerTokens; ++t) {
     if (ownProfile(t) || msaColumnOfToken[t] < 0 || unknownEverywhere[t]) continue;
     int chain = chainOfResidue[b.residueOfToken[t]];
     int deepest = depthOfChain.count(chain) ? depthOfChain[chain] : 1;
@@ -1603,7 +1715,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   }
   auto depthOf = [&](int t) {
     if (t < polymerTokens && b.residueOfToken[t] >= 0) {
-      auto it = depthOfChain.find(chainOfResidue[b.residueOfToken[t]]);
+      const int chain = chainOfResidue[b.residueOfToken[t]];
+      if (!o.profileDepths.empty()) return o.profileDepths.at(chain);
+      auto it = depthOfChain.find(chain);
       return it == depthOfChain.end() ? profileDepth : it->second;
     }
     return profileDepth;
@@ -1958,6 +2072,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       motion[uid] = {a * a + bq * bq - c * c - d * d, 2 * (bq * c - a * d), 2 * (bq * d + a * c),
                      2 * (bq * c + a * d), a * a - bq * bq + c * c - d * d, 2 * (c * d - a * bq),
                      2 * (bq * d - a * c), 2 * (c * d + a * bq), a * a - bq * bq - c * c + d * d, x, y, z};
+      if (!gaussian) {
+        auto& m = motion[uid];
+        for (int k = 0; k < 3; ++k) m[9 + k] = m[k*3]*x + m[k*3+1]*y + m[k*3+2]*z;
+      }
     }
     for (int slot = 0; slot < tokens * DENSE; ++slot) {
       if (b.refMask[slot] == 0) continue;

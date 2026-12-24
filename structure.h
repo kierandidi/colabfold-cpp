@@ -110,7 +110,7 @@ inline std::vector<ScoreChain> scoreChains(const std::vector<ScoreAtom>& atoms) 
 }
 
 // The structure as mmCIF (AlphaFold 3's own output format), for --out=*.cif: the PDB's records as
-// an _atom_site table, the supplied per-atom pLDDT in B_iso_or_equiv (omitted
+// an _atom_site table, the supplied per-atom pLDDT in B_iso_or_equiv (zero
 // when no confidence head supplied it). Each chain its own entity; a polymer
 // residue carries label_seq_id - its position in its chain, 1..N, as mmCIF and AF3's own writer
 // number it - and its authored number as auth_seq_id; a ligand '.'. Returns the slots in record order, as writePdb does.
@@ -200,7 +200,7 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
              "_atom_site.label_alt_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n_atom_site.label_entity_id\n"
              "_atom_site.label_seq_id\n_atom_site.pdbx_PDB_ins_code\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n"
              "_atom_site.Cartn_z\n_atom_site.occupancy\n");
-  if (bfactors) fprintf(f, "_atom_site.B_iso_or_equiv\n");
+  fprintf(f, "_atom_site.B_iso_or_equiv\n");
   fprintf(f, "_atom_site.auth_seq_id\n_atom_site.auth_asym_id\n_atom_site.pdbx_PDB_model_num\n");
   size_t serial = 1;
   std::vector<std::string> labelSeq(atoms.size(), ".");   // each atom's label_seq_id, for _struct_conn too
@@ -218,7 +218,7 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
         fprintf(f, "%s %zu %s %s . %s %s %d %s %s %.3f %.3f %.3f 1.00", a.het ? "HETATM" : "ATOM", serial++,
                 el.c_str(), atomId.c_str(), a.comp.c_str(), a.chain.c_str(), entityOf[c], seq.c_str(),
                 a.icode == ' ' ? "?" : std::string(1, a.icode).c_str(), x[a.slot * 3], x[a.slot * 3 + 1], x[a.slot * 3 + 2]);
-        if (bfactors) fprintf(f, " %.2f", bfactors[a.slot]);
+        fprintf(f, " %.2f", bfactors ? bfactors[a.slot] : 0.f);
         fprintf(f, " %d %s 1\n", a.seq, a.chain.c_str());
       }
   if (!links.empty()) {

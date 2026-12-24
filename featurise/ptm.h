@@ -106,12 +106,12 @@ inline std::vector<char> frameMask(int n, const int* isLigand, const int* asym, 
     std::stable_sort(cost.begin(), cost.end(), [](auto& x, auto& y) { return x.first < y.first; });
     double xa[3], xc[3];
     if (!at(cost[0].second, xa) || !at(cost[1].second, xc)) { ok[t] = 0; continue; }
-    double v1[3], v2[3], n1 = 0, n2 = 0, dot = 0;
-    for (int d = 0; d < 3; ++d) { v1[d] = xa[d] - xt[d]; v2[d] = xc[d] - xt[d]; n1 += v1[d] * v1[d]; n2 += v2[d] * v2[d]; }
+    float v1[3], v2[3], n1 = 0.f, n2 = 0.f, dot = 0.f;
+    for (int d = 0; d < 3; ++d) { v1[d] = (float)(xa[d] - xt[d]); v2[d] = (float)(xc[d] - xt[d]); n1 += v1[d] * v1[d]; n2 += v2[d] * v2[d]; }
     n1 = std::sqrt(n1); n2 = std::sqrt(n2);
-    if (n1 < 1e-8 || n2 < 1e-8) { ok[t] = 0; continue; }   // (np.isclose(norm, 0): identical coordinates, colinear)
-    for (int d = 0; d < 3; ++d) dot += v1[d] / n1 * v2[d] / n2;
-    ok[t] = !(1 - std::fabs(dot) < 0.0937);
+    if (n1 < 1e-8f || n2 < 1e-8f) { ok[t] = 0; continue; }   // (np.isclose(norm, 0): identical coordinates, colinear)
+    for (int d = 0; d < 3; ++d) dot += (v1[d] / n1) * (v2[d] / n2);
+    ok[t] = !(1.f - std::fabs(dot) < 0.0937f);
   }
   return ok;
 }

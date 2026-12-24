@@ -8,6 +8,8 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <functional>
 #include <cstdint>
@@ -332,33 +334,89 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
     size_t close = smiles.find(']', start);
     if (close == std::string::npos) fail("a `[` with no `]`");
     std::string body = smiles.substr(start + 1, close - start - 1);
-    static const std::regex BRACKET(R"(^(\d*)([A-Za-z][a-z]?)(@{1,2}(?:TH|AL|SP|TB|OH)?\d*)?(H\d*)?((?:[+-]\d*|\++|-+)?)(?::(\d+))?$)",
-                                    std::regex::ECMAScript);
-    std::smatch m;
-    if (!std::regex_match(body, m, BRACKET)) fail("cannot read the bracket atom \"[" + body + "]\"");
-    std::string isotope = m[1].str(), written = m[2].str();
+    auto badBracket = [&]() {
+      const std::string preview = body.size() > 64 ? body.substr(0, 64) + "..." : body;
+      fail("cannot read the bracket atom \"[" + preview + "]\"");
+    };
+    size_t bi = 0, bn = body.size();
+    const size_t iso0 = bi;
+    while (bi < bn && std::isdigit((unsigned char)body[bi])) ++bi;
+    const std::string isotope = body.substr(iso0, bi - iso0);
+    if (bi >= bn || !std::isalpha((unsigned char)body[bi])) badBracket();
+    const size_t sym0 = bi++;
+    if (bi < bn && std::islower((unsigned char)body[bi])) ++bi;
+    const std::string written = body.substr(sym0, bi - sym0);
+    std::string stereoRaw;
+    if (bi < bn && body[bi] == '@') {
+      const size_t st0 = bi++;
+      if (bi < bn && body[bi] == '@') ++bi;
+      for (const char* cls : {"TH", "AL", "SP", "TB", "OH"})
+        if (body.compare(bi, 2, cls) == 0) { bi += 2; break; }
+      while (bi < bn && std::isdigit((unsigned char)body[bi])) ++bi;
+      stereoRaw = body.substr(st0, bi - st0);
+    }
+    bool hasHGroup = false;
+    std::string hDigits;
+    if (bi < bn && body[bi] == 'H') {
+      hasHGroup = true;
+      ++bi;
+      const size_t h0 = bi;
+      while (bi < bn && std::isdigit((unsigned char)body[bi])) ++bi;
+      hDigits = body.substr(h0, bi - h0);
+    }
+    std::string chargeRaw;
+    if (bi < bn && (body[bi] == '+' || body[bi] == '-')) {
+      const size_t ch0 = bi;
+      const char sign = body[bi++];
+      if (bi < bn && std::isdigit((unsigned char)body[bi])) {
+        while (bi < bn && std::isdigit((unsigned char)body[bi])) ++bi;
+      } else if (bi < bn && body[bi] == sign) {
+        while (bi < bn && body[bi] == sign) ++bi;
+      }
+      chargeRaw = body.substr(ch0, bi - ch0);
+    }
+    bool hasMap = false;
+    std::string mapDigits;
+    if (bi < bn && body[bi] == ':') {
+      ++bi;
+      const size_t m0 = bi;
+      while (bi < bn && std::isdigit((unsigned char)body[bi])) ++bi;
+      if (bi == m0) badBracket();
+      hasMap = true;
+      mapDigits = body.substr(m0, bi - m0);
+    }
+    if (bi != bn) badBracket();
+    auto parseBounded = [&](const std::string& raw, int lo, int hi, const char* what) -> int {
+      char* end = nullptr;
+      errno = 0;
+      const long long v = std::strtoll(raw.c_str(), &end, 10);
+      if (raw.empty() || *end != '\0' || errno == ERANGE || v < lo || v > hi)
+        fail(std::string("out-of-range ") + what + " in bracket atom");
+      return (int)v;
+    };
     bool aromatic = std::islower((unsigned char)written[0]) != 0;
     std::string symbol = upper(written);
     if (elementIndex(symbol) < 0) fail("\"" + written + "\" is not an element");
     int chirality = 0;
-    if (m[3].matched) {
-      std::string raw = m[3].str();
-      if (raw == "@") chirality = 1;
-      else if (raw == "@@") chirality = 2;
-      else fail("stereo class \"" + raw + "\" is not supported; only @ and @@ are");
+    if (!stereoRaw.empty()) {
+      if (stereoRaw == "@") chirality = 1;
+      else if (stereoRaw == "@@") chirality = 2;
+      else fail("stereo class \"" + stereoRaw + "\" is not supported; only @ and @@ are");
     }
     int hydrogens = 0;
-    if (m[4].matched) hydrogens = m[4].str() == "H" ? 1 : std::stoi(m[4].str().substr(1));
+    if (hasHGroup) hydrogens = hDigits.empty() ? 1 : parseBounded(hDigits, 0, 64, "hydrogen count");
     int charge = 0;
-    std::string chargeRaw = m[5].matched ? m[5].str() : "";
     if (!chargeRaw.empty()) {
-      static const std::regex SIGNED(R"(^[+-]\d+$)");
-      if (std::regex_match(chargeRaw, SIGNED)) charge = std::stoi(chargeRaw);
-      else charge = (chargeRaw[0] == '+' ? 1 : -1) * (int)chargeRaw.size();
+      if (chargeRaw.size() > 1 && std::isdigit((unsigned char)chargeRaw[1]))
+        charge = parseBounded(chargeRaw, -100, 100, "charge");
+      else {
+        if (chargeRaw.size() > 100) fail("out-of-range charge in bracket atom");
+        charge = (chargeRaw[0] == '+' ? 1 : -1) * (int)chargeRaw.size();
+      }
     }
     next = close + 1;
-    return makeAtom(symbol, aromatic, charge, isotope.empty() ? 0 : std::stoi(isotope), true, hydrogens, chirality,
-                    m[6].matched ? std::stoi(m[6].str()) : 0, true);
+    return makeAtom(symbol, aromatic, charge, isotope.empty() ? 0 : parseBounded(isotope, 0, 100000, "isotope"), true,
+                    hydrogens, chirality, hasMap ? parseBounded(mapDigits, 0, INT32_MAX, "atom map") : 0, true);
   };
 
   while (position < smiles.size()) {
@@ -428,6 +486,9 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
     size_t next = 0;
     Atom atom = readAtom(position, next);
     position = next;
+    constexpr size_t MAX_WRITTEN_SMILES_ATOMS = 8192;
+    if (g.atoms.size() >= MAX_WRITTEN_SMILES_ATOMS)
+      throw std::runtime_error("SMILES ligand has too many atoms (limit " + std::to_string(MAX_WRITTEN_SMILES_ATOMS) + ")");
     int index = (int)g.atoms.size();
     g.atoms.push_back(atom);
     g.writtenNeighbours.emplace_back();
@@ -510,6 +571,10 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
       g.atoms = atoms; g.bonds = kept; g.writtenNeighbours = written;
     }
   }
+  constexpr size_t MAX_SMILES_ATOMS = 4096;
+  if (g.atoms.size() > MAX_SMILES_ATOMS)
+    throw std::runtime_error("SMILES ligand has " + std::to_string(g.atoms.size()) +
+                             " heavy atoms (limit " + std::to_string(MAX_SMILES_ATOMS) + ")");
   rdkitCleanUp(g);
   kekulize(g);
   // fillImplicitHydrogens
@@ -1423,6 +1488,11 @@ namespace lf::chem {
 
 inline Component smilesComponent(const std::string& smiles, const std::string& code) {
   Graph g = parseSmiles(smiles);
+  constexpr size_t MAX_EMBED_ATOMS = 512;
+  if (g.atoms.size() > MAX_EMBED_ATOMS)
+    throw std::runtime_error(code + ": SMILES ligand has " + std::to_string(g.atoms.size()) +
+                             " heavy atoms, exceeding the " + std::to_string(MAX_EMBED_ATOMS) +
+                             "-atom limit for distance-geometry embedding");
   // the geometry follows the perceived aromaticity, not the letter case: a Kekule SMILES (PubChem's) is the same molecule
   const std::vector<int> orders = rdkitBondOrders(g);
   for (size_t k = 0; k < g.bonds.size(); ++k)
@@ -1466,6 +1536,45 @@ inline Component smilesComponent(const std::string& smiles, const std::string& c
     c.atoms.push_back(a);
   }
   for (auto& centre : R.chiral) c.atoms[centre.atom].stereo = true;   // (rf3's chirality features: featurise.h chiralKeysOf)
+  // 3D stereocentre perception on the embedded conformer (RDKit AssignStereochemistryFrom3D + legacy FindMolChiralCenters),
+  // matching stock RF3/AtomWorks when a SMILES omits explicit `@`/`@@` markers.
+  {
+    const auto lists = adjacency(g);
+    static const std::set<int> NON_METALS = {1, 2, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 33, 34, 35, 36, 52, 53, 54, 85, 86};
+    std::vector<int> handed(g.atoms.size(), canon::CHI_UNSPECIFIED);
+    std::vector<std::vector<int>> orders(g.atoms.size());
+    for (size_t i = 0; i < g.atoms.size(); ++i) {
+      const int hs = g.atoms[i].hasHydrogens ? g.atoms[i].hydrogens : 0;
+      const auto& nb = lists[i];
+      const int total = (int)nb.size() + hs;
+      const int e = g.atoms[i].element;
+      const bool special = e == 15 || e == 16 || e == 33 || e == 34;   // P, S, As, Se
+      if (nb.size() < 3 || total > 4 || (!special && total != 4)) continue;
+      const double p0[3] = {best.coordinates[i * 3], best.coordinates[i * 3 + 1], best.coordinates[i * 3 + 2]};
+      double v[3][3];
+      for (int j = 0; j < 3; ++j) {
+        const int u = nb[j].atom;
+        for (int a = 0; a < 3; ++a) v[j][a] = best.coordinates[(size_t)u * 3 + a] - p0[a];
+      }
+      const double volume = v[0][0] * (v[1][1] * v[2][2] - v[1][2] * v[2][1])
+          - v[0][1] * (v[1][0] * v[2][2] - v[1][2] * v[2][0])
+          + v[0][2] * (v[1][0] * v[2][1] - v[1][1] * v[2][0]);
+      if (std::fabs(volume) <= 0.1) continue;
+      for (const auto& s : nb) orders[i].push_back(s.atom);
+      for (int h = 0; h < hs; ++h) orders[i].push_back(-1);
+      handed[i] = volume > 0 ? canon::CHI_CCW : canon::CHI_CW;
+    }
+    const std::vector<char> perceived = canon::conformerStereoCentres(g, handed, orders, false);
+    for (size_t i = 0; i < g.atoms.size(); ++i) {
+      if (!perceived[i] || !NON_METALS.count(g.atoms[i].element)) continue;
+      if (g.atoms[i].aromatic) {
+        bool toMetal = false;
+        for (const auto& s : lists[i]) if (!NON_METALS.count(g.atoms[s.atom].element)) toMetal = true;
+        if (toMetal) continue;
+      }
+      c.atoms[i].stereo = true;
+    }
+  }
   // AROMATIC only where RDKit's aromaticity model perceives it (component.js): an aryl-aryl bond is SINGLE
   for (size_t k = 0; k < g.bonds.size(); ++k) {
     const Bond& b = g.bonds[k];

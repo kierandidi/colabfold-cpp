@@ -597,5 +597,102 @@ _condition_InternalCoordinate_1_atom.val2
                 job['sequences'][0]['protein']['unpairedMsa'] = msa
                 self.prepare(job, model=model, error='has no encoder for supplied MSA')
 
+    def test_esmfold2_structural_context_and_charges(self):
+        cropped_cif = '''data_crop
+loop_
+_entity_poly.entity_id
+_entity_poly.type
+1 'polypeptide(L)'
+loop_
+_struct_asym.id
+_struct_asym.entity_id
+Z 1
+B 1
+loop_
+_entity_poly_seq.entity_id
+_entity_poly_seq.num
+_entity_poly_seq.mon_id
+1 1 CYS
+1 2 ASP
+1 3 GLU
+loop_
+_atom_site.id
+_atom_site.group_PDB
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.auth_seq_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.pdbx_formal_charge
+1 ATOM N N CYS Z 1 1 10 0 0 0 1 0 +1
+2 ATOM C CA CYS Z 1 1 10 1.4 0 0 1 0 0
+3 ATOM C C CYS Z 1 1 10 2.4 1 0 1 0 ?
+4 ATOM O O CYS Z 1 1 10 2.4 2.2 0 1 0 .
+5 ATOM N N GLU Z 1 3 12 10 0 0 1 0 ?
+6 ATOM C CA GLU Z 1 3 12 11.4 0 0 1 0 ?
+7 ATOM O OE2 GLU Z 1 3 12 12.4 1 0 1 0 -1
+8 ATOM N N ASP B 1 2 20 20 0 0 1 0 ?
+9 ATOM C CA ASP B 1 2 20 21.4 0 0 1 0 ?
+10 ATOM O OD2 ASP B 1 2 20 22.4 1 0 1 0 -1
+#
+'''
+        ef2_job = self.prepare(cropped_cif, '.cif', model='esmfold2')
+        self.assertEqual(ef2_job['entityByChain'], {'Z': '1', 'B': '1'})
+        self.assertEqual(ef2_job['modelResidueNumbering'], {'Z': [1, 3], 'B': [2]})
+        self.assertEqual(ef2_job['sequences'][0]['protein']['proteinContext'],
+                         {'residues': ['CYS', 'ASP', 'GLU'], 'indices': [0, 2]})
+        self.assertEqual(ef2_job['sequences'][1]['protein']['proteinContext'],
+                         {'residues': ['CYS', 'ASP', 'GLU'], 'indices': [1]})
+        self.assertEqual(ef2_job['atomSiteCharges'],
+                         [['Z', 1, 'N', 1], ['Z', 1, 'CA', 0], ['Z', 2, 'OE2', -1], ['B', 1, 'OD2', -1]])
+        # Non-EF2 models do not receive EF2-only fields.
+        af3_job = self.prepare(cropped_cif, '.cif', model='alphafold3')
+        self.assertNotIn('entityByChain', af3_job)
+        self.assertNotIn('atomSiteCharges', af3_job)
+        self.assertNotIn('proteinContext', af3_job['sequences'][0]['protein'])
+        # End-to-end ef2-featurise verification on the prepared job.
+        src = self.root / 'ef2_crop.json'
+        src.write_text(json.dumps(ef2_job))
+        out = self.root / 'ef2_crop_out'
+        res = subprocess.run([str(BINARY), 'ef2-featurise', str(out), '--annotated-topology', f'--job={src}'],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        blob = (out / 'model.bin').read_bytes()
+        fields = {}
+        for line in (out / 'model.idx').read_text().splitlines():
+            kind, key, *parts = line.split()
+            if kind in ('i', 't'):
+                offset, count = map(int, parts)
+                fields[key] = struct.unpack_from('<' + ('i' if kind == 'i' else 'f') * count, blob, 4 * offset)
+        self.assertEqual(list(fields['entity_id']), [0, 0, 0])
+        self.assertEqual(list(fields['sym_id']), [0, 0, 1])
+        self.assertEqual(list(fields['residue_index']), [0, 2, 1])
+        self.assertEqual(list(fields['lm/token_to_row']), [1, 3, 7])
+        # Verify explicit charges landed on exact live atoms (Z:1:N=+1, Z:2:OE2=-1, B:1:OD2=-1).
+        names = fields['ref_atom_name_chars']
+        a2t = fields['atom_to_token']
+        mask = fields['atom_mask']
+        charges = fields['ref_charge']
+        got = {}
+        for a, m in enumerate(mask):
+            if m == 0.0:
+                continue
+            nm = ''.join(chr(names[4 * a + k] + 32) for k in range(4) if names[4 * a + k] > 0)
+            if (a2t[a], nm) in ((0, 'N'), (0, 'CA'), (1, 'OE2'), (2, 'OD2')):
+                got[(a2t[a], nm)] = charges[a]
+        self.assertEqual(got, {(0, 'N'): 1.0, (0, 'CA'): 0.0, (1, 'OE2'): -1.0, (2, 'OD2'): -1.0})
+        # Refusals on conflicting _struct_asym or malformed formal charge.
+        self.prepare(cropped_cif.replace('B 1\nloop_\n_entity_poly_seq', 'B 9\nloop_\n_entity_poly_seq'),
+                     '.cif', model='esmfold2', error='Conflicting _atom_site.label_entity_id')
+        self.prepare(cropped_cif.replace('1 0 +1', '1 0 1.5'),
+                     '.cif', model='esmfold2', error='malformed integer')
+
 
 if __name__=='__main__': unittest.main(verbosity=2)

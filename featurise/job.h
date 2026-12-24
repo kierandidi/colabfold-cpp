@@ -3,6 +3,9 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -60,6 +63,21 @@ inline double jsToNumber(const Json* v) {
   }
 }
 inline bool jsIsInteger(double d) { return std::isfinite(d) && std::floor(d) == d; }
+inline int checkedInt(double v, int lo, int hi, const std::string& error) {
+  if (!jsIsInteger(v) || v < (double)lo || v > (double)hi) throw std::runtime_error(error);
+  return (int)v;
+}
+inline bool isFiniteFloat32(double v) {
+  return std::isfinite(v) && std::fabs(v) <= (double)FLT_MAX && std::isfinite((float)v);
+}
+inline float checkedFloat(double v, const char* error) {
+  if (!isFiniteFloat32(v)) throw std::runtime_error(error);
+  return (float)v;
+}
+inline float checkedFloat(double v, const std::string& error) {
+  if (!isFiniteFloat32(v)) throw std::runtime_error(error);
+  return (float)v;
+}
 
 // ---------------------------------------------------------------- web/sequence.js
 inline bool startsTrimmed(const std::string& line, char c) {
@@ -115,6 +133,8 @@ inline std::optional<std::string> nucleicProblem(const std::string& s, const std
 
 // ---------------------------------------------------------------- web/entities.js
 struct Modification { std::string code; double position; };
+struct ProteinContext { bool present = false; std::vector<std::string> residues; std::vector<int> indices; };
+struct AtomSiteCharge { std::string chain; int residue = 0; std::string atom; int charge = 0; };
 struct OptText { bool present = false; std::string text; };     // null / a string ("" is the asked-for none)
 // a row's template: "search", or "upload" - an inline mmCIF and, where the job gives one, its residue mapping
 struct EntityTemplate { std::string kind; std::string text; bool hasMapping = false; std::vector<std::pair<int, int>> mapping; };
@@ -124,6 +144,7 @@ struct Entity {
   std::vector<std::string> userCodes;
   double copies = 1;
   std::vector<Modification> modifications;
+  ProteinContext proteinContext;
   std::vector<std::string> ids;
   bool hasInlineMsa = false;
   OptText unpairedMsa, pairedMsa;
@@ -145,12 +166,38 @@ inline std::optional<std::pair<BondRowEnd, BondRowEnd>> parseBond(const std::str
     return std::nullopt;
   const size_t d = text.find_first_of("-=#$~*>");
   std::vector<std::string> sides{text.substr(0, d), text.substr(d + 1)};
-  static const std::regex end(R"(^\s*([A-Za-z]+)\s*(\d+)\s*(?::\s*([A-Za-z0-9']+)\s*)?$)");
   auto one = [&](const std::string& side) -> std::optional<BondRowEnd> {
-    std::smatch m;
-    if (!std::regex_match(side, m, end)) return std::nullopt;
-    BondRowEnd e{upper(m[1]), std::stoi(m[2]), m[3].matched, m[3].matched ? upper(m[3]) : ""};
-    return e;
+    size_t i = 0, n = side.size();
+    auto skipWs = [&]() { while (i < n && std::isspace((unsigned char)side[i])) ++i; };
+    skipWs();
+    const size_t c0 = i;
+    while (i < n && std::isalpha((unsigned char)side[i])) ++i;
+    if (i == c0) return std::nullopt;
+    const std::string chain = side.substr(c0, i - c0);
+    skipWs();
+    const size_t d0 = i;
+    while (i < n && std::isdigit((unsigned char)side[i])) ++i;
+    if (i == d0) return std::nullopt;
+    const std::string digits = side.substr(d0, i - d0);
+    skipWs();
+    bool hasAtom = false;
+    std::string atom;
+    if (i < n && side[i] == ':') {
+      ++i;
+      skipWs();
+      const size_t a0 = i;
+      while (i < n && (std::isalnum((unsigned char)side[i]) || side[i] == '\'')) ++i;
+      if (i == a0) return std::nullopt;
+      hasAtom = true;
+      atom = side.substr(a0, i - a0);
+      skipWs();
+    }
+    if (i != n) return std::nullopt;
+    char* stop = nullptr;
+    errno = 0;
+    const long long num = std::strtoll(digits.c_str(), &stop, 10);
+    if (errno != 0 || stop != digits.c_str() + digits.size() || num < 1 || num > INT32_MAX) return std::nullopt;
+    return BondRowEnd{upper(chain), (int)num, hasAtom, hasAtom ? upper(atom) : ""};
   };
   auto from = one(sides[0]), to = one(sides[1]);
   if (!from || !to) return std::nullopt;
@@ -357,6 +404,7 @@ struct LigandRef {                 // expandEntities' ligandCodes entry
   std::string code;                // a CCD code, or a SMILES ligand's given name
   std::vector<std::string> codes;  // a chain of components
   std::string smiles;
+  int copies = 1;
 };
 struct ChainModification { int chain; double position; std::string code; };
 struct Expanded {
@@ -366,6 +414,7 @@ struct Expanded {
   // "" for a chain the job gives no id (a --sequence input, a count of copies) - chainIdsByAsym fills those
   std::vector<std::string> polymerIds, ligandIds;
   std::vector<ChainModification> modifications;
+  std::vector<ProteinContext> proteinContexts;
   std::vector<std::pair<int, EntityTemplate>> templates;
   std::vector<DeclaredBond> bonds;
   // a coordination bond (metalc) is kept apart: colabfold-jax leaves it out of every gather but rf3's (entities.js)
@@ -374,17 +423,18 @@ struct Expanded {
   std::string sequence;
 };
 
+inline std::string chainIdFromIndex(size_t a) { std::string s; for (long at = (long)a; at >= 0; at = at / 26 - 1) s.insert(s.begin(), (char)('A' + at % 26)); return s; }
+
 // The chains' ids in asym order: the job's own, and for a chain it names none the first of A, B, ..., Z, AA, ... no
 // other chain holds - what AlphaFold 3 writes, so an output's chains are the input's (FoldBench pairs them by id)
 inline std::vector<std::string> chainIdsByAsym(const Expanded& x) {
   std::vector<std::string> ids = x.polymerIds;
   ids.insert(ids.end(), x.ligandIds.begin(), x.ligandIds.end());
   size_t next = 0;
-  auto label = [](size_t a) { std::string s; for (long at = (long)a; at >= 0; at = at / 26 - 1) s.insert(s.begin(), (char)('A' + at % 26)); return s; };
   for (auto& id : ids)
     if (id.empty()) {
       std::string l;
-      do { l = label(next++); } while (std::find(ids.begin(), ids.end(), l) != ids.end());
+      do { l = chainIdFromIndex(next++); } while (std::find(ids.begin(), ids.end(), l) != ids.end());
       id = l;
     }
   return ids;
@@ -402,6 +452,40 @@ inline void appendChainIds(std::vector<std::string>& ids, size_t count) {
     ids.push_back(l);
   }
 }
+
+inline std::string standardResidueCcd(const std::string& kind, char letter) {
+  static const std::map<char, std::string> protein3 = {
+      {'A', "ALA"}, {'R', "ARG"}, {'N', "ASN"}, {'D', "ASP"}, {'C', "CYS"}, {'Q', "GLN"}, {'E', "GLU"}, {'G', "GLY"},
+      {'H', "HIS"}, {'I', "ILE"}, {'L', "LEU"}, {'K', "LYS"}, {'M', "MET"}, {'F', "PHE"}, {'P', "PRO"}, {'S', "SER"},
+      {'T', "THR"}, {'W', "TRP"}, {'Y', "TYR"}, {'V', "VAL"}, {'X', "UNK"}};
+  if (kind == "protein") {
+    auto it = protein3.find(letter);
+    return it == protein3.end() ? "UNK" : it->second;
+  }
+  if (kind == "dna") return std::string("D") + (std::string("ACGTN").find(letter) != std::string::npos ? letter : 'N');
+  return std::string(1, std::string("ACGUN").find(letter) != std::string::npos ? letter : 'N');
+}
+
+inline std::vector<std::string> fullPolymerCcdResidues(const Expanded& x, size_t chainIdx) {
+  if (chainIdx < x.proteinContexts.size() && x.proteinContexts[chainIdx].present)
+    return x.proteinContexts[chainIdx].residues;
+  const std::string& seq = x.chains[chainIdx];
+  const std::string& kind = x.chainKinds[chainIdx];
+  std::vector<std::string> out(seq.size());
+  for (size_t i = 0; i < seq.size(); ++i) out[i] = standardResidueCcd(kind, seq[i]);
+  for (const auto& m : x.modifications)
+    if (m.chain == (int)chainIdx && m.position >= 1 && m.position <= (double)seq.size())
+      out[(size_t)m.position - 1] = m.code;
+  return out;
+}
+
+inline std::string ligandSignature(const LigandRef& r) {
+  if (r.kind == LigandRef::Smiles) return "S:" + r.smiles;
+  if (r.kind == LigandRef::Code) return "C:" + r.code;
+  std::string out = "M:";
+  for (size_t i = 0; i < r.codes.size(); ++i) out += (i ? "," : "") + r.codes[i];
+  return out;
+}
 inline Expanded expandEntities(const std::vector<Entity>& entities) {
   if (auto p = entitiesProblem(entities)) throw Refusal(*p);
   Expanded x;
@@ -414,6 +498,7 @@ inline Expanded expandEntities(const std::vector<Entity>& entities) {
       else x.ligandIds.push_back(id);
       if (e.type == "protein" || e.type == "dna" || e.type == "rna") {
         for (auto& m : e.modifications) x.modifications.push_back({(int)x.chains.size(), m.position, upper(trimWs(m.code))});
+        x.proteinContexts.push_back(e.type == "protein" ? e.proteinContext : ProteinContext{});
         x.chainKinds.push_back(e.type);
         if (e.templ && e.type == "protein") x.templates.push_back({(int)x.chains.size(), *e.templ});
         std::string seq = cleanSequence(e.value);
@@ -431,6 +516,7 @@ inline Expanded expandEntities(const std::vector<Entity>& entities) {
         for (auto& [t, c] : smilesCodes) if (t == text) code = c;
         if (code.empty()) { code = ligandName(smilesCodes.size()); smilesCodes.push_back({text, code}); }
         LigandRef r; r.kind = LigandRef::Smiles; r.smiles = text; r.code = code;
+        r.copies = (int)e.copies;
         x.ligands.push_back(r);
       } else {
         std::string v = upper(trimWs(e.value));
@@ -441,6 +527,7 @@ inline Expanded expandEntities(const std::vector<Entity>& entities) {
         LigandRef r;
         if (codes.size() == 1) { r.kind = LigandRef::Code; r.code = codes[0]; }
         else { r.kind = LigandRef::Chain; r.codes = codes; }
+        r.copies = (int)e.copies;
         x.ligands.push_back(r);
       }
     }
@@ -535,6 +622,9 @@ struct Job {
   std::vector<std::string> notes;
   bool hasAlignments = false;
   std::vector<OptText> unpaired, paired;      // one a polymer chain copy
+  bool hasEntityByChain = false;
+  std::map<std::string, std::string> entityByChain;
+  std::vector<AtomSiteCharge> atomSiteCharges;
   std::string userCcd;
 };
 
@@ -691,7 +781,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
                          {"dna", {"sequence", "modifications", "count"}}, {"rna", {"sequence", "modifications", "count"}},
                          {"ligand", {"ligand", "ion", "count"}}}},
     {"alphafold3", {{"protein", {"id", "sequence", "modifications", "description", "unpairedMsa", "unpairedMsaPath", "pairedMsa",
-                                 "pairedMsaPath", "templates"}},
+                                 "pairedMsaPath", "templates", "proteinContext"}},
                     {"dna", {"id", "sequence", "modifications", "description"}},
                     {"rna", {"id", "sequence", "modifications", "description", "unpairedMsa", "unpairedMsaPath"}},
                     {"ligand", {"id", "ccdCodes", "smiles", "description"}}}}};
@@ -712,15 +802,18 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
     else if (id != nullptr) ids.push_back(jsString(id));
     return ids;
   };
-  auto copiesOf = [](const Json& body, const std::string& where) {
+  auto copiesOf = [](const Json& body, const std::string& where) -> double {
     const Json* count = body.get("count");
     if (count != nullptr) {
       double n = jsToNumber(count);
-      if (!jsIsInteger(n) || n < 1) refuse(where + ": count " + jsString(count));
-      return n;
+      if (!jsIsInteger(n) || n < 1 || n > 10000) refuse(where + ": count " + jsString(count));
+      return (double)checkedInt(n, 1, 10000, where + ": count " + jsString(count));
     }
     const Json* id = body.get("id");
-    if (id != nullptr && id->isArray()) return (double)std::max<size_t>(1, id->a.size());
+    if (id != nullptr && id->isArray()) {
+      if (id->a.size() > 10000) refuse(where + ": At most 10,000 copies");
+      return (double)std::max<size_t>(1, id->a.size());
+    }
     return 1.0;
   };
 
@@ -836,15 +929,68 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
               refuse(where + ": queryIndices and templateIndices are two lists of one length");
             for (auto* list : {q, ti})
               for (auto& v : list->a)
-                if (!v.isNumber() || !jsIsInteger(v.n) || v.n < 0) refuse(where + ": queryIndices and templateIndices hold whole numbers from 0");
+                if (!v.isNumber() || !jsIsInteger(v.n) || v.n < 0 || v.n > (double)INT32_MAX)
+                  refuse(where + ": queryIndices and templateIndices hold whole numbers from 0");
             et.hasMapping = true;
-            for (size_t k = 0; k < q->a.size(); ++k) et.mapping.push_back({(int)q->a[k].n, (int)ti->a[k].n});
+            const std::string idxErr = where + ": queryIndices and templateIndices hold whole numbers from 0";
+            for (size_t k = 0; k < q->a.size(); ++k)
+              et.mapping.push_back({checkedInt(q->a[k].n, 0, INT32_MAX, idxErr),
+                                    checkedInt(ti->a[k].n, 0, INT32_MAX, idxErr)});
           }
           const Json* mm = tm.get("mmcif");
           if (!mm || !mm->isString() || trimWs(mm->s).empty()) refuse(where + ": a template with no mmcif in it");
           et.text = mm->s;
           e.templ = et;
         }
+      }
+      if (const Json* pc = body.get("proteinContext"); !Json::absent(pc)) {
+        if (!pc->isObject()) refuse(where + ": proteinContext must be an object with residues and indices");
+        checkKeys(*pc, {"residues", "indices"}, where + " proteinContext");
+        const Json *resJ = pc->get("residues"), *idxJ = pc->get("indices");
+        if (Json::absent(resJ) || !resJ->isArray() || resJ->a.empty())
+          refuse(where + ": proteinContext.residues must be a nonempty list of CCD codes");
+        if (Json::absent(idxJ) || !idxJ->isArray())
+          refuse(where + ": proteinContext.indices must be a list of zero-based residue indices");
+        const std::string cleanSeq = cleanSequence(upper(trimWs(sequence->s)));
+        if (idxJ->a.size() != cleanSeq.size())
+          refuse(where + ": proteinContext.indices length (" + std::to_string(idxJ->a.size()) +
+                 ") does not match observed sequence length (" + std::to_string(cleanSeq.size()) + ")");
+        ProteinContext ctx;
+        ctx.present = true;
+        ctx.residues.reserve(resJ->a.size());
+        for (size_t k = 0; k < resJ->a.size(); ++k) {
+          if (!resJ->a[k].isString()) refuse(where + ": proteinContext.residues[" + std::to_string(k) + "] must be a string");
+          std::string code = upper(trimWs(resJ->a[k].s));
+          if (code.empty() || code == "?" || code == ".")
+            refuse(where + ": proteinContext.residues[" + std::to_string(k) + "] is missing");
+          ctx.residues.push_back(std::move(code));
+        }
+        std::vector<char> observedPos(ctx.residues.size(), 0);
+        int prevIdx = -1;
+        for (size_t k = 0; k < idxJ->a.size(); ++k) {
+          if (!idxJ->a[k].isNumber() || !jsIsInteger(idxJ->a[k].n))
+            refuse(where + ": proteinContext.indices[" + std::to_string(k) + "] must be a whole number");
+          const int idx = checkedInt(idxJ->a[k].n, 0, (int)ctx.residues.size() - 1,
+                                     where + ": proteinContext.indices[" + std::to_string(k) + "] is out of range");
+          if (idx <= prevIdx)
+            refuse(where + ": proteinContext.indices must be strictly increasing");
+          prevIdx = idx;
+          observedPos[idx] = 1;
+          ctx.indices.push_back(idx);
+        }
+        std::map<int, std::string> modAtPos;
+        for (const auto& m : e.modifications) modAtPos[(int)m.position] = upper(trimWs(m.code));
+        for (size_t k = 0; k < cleanSeq.size(); ++k) {
+          auto it = modAtPos.find((int)k + 1);
+          const std::string want = it != modAtPos.end() ? it->second : standardResidueCcd("protein", cleanSeq[k]);
+          if (ctx.residues[ctx.indices[k]] != want)
+            refuse(where + ": proteinContext residue " + std::to_string(ctx.indices[k]) + " is " +
+                   ctx.residues[ctx.indices[k]] + ", expected " + want);
+        }
+        for (size_t j = 0; j < ctx.residues.size(); ++j)
+          if (!observedPos[j] && ctx.residues[j] == "UNK")
+            refuse(where + ": proteinContext has unobserved unknown residue UNK at index " + std::to_string(j));
+        e.proteinContext = std::move(ctx);
       }
     }
     e.type = type->second.first;
@@ -880,7 +1026,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   for (auto& e : out.entities) {
     if (e.type == "ligand" || e.type == "smiles") continue;
     for (auto& id : e.ids) setAsym(id, polymerChains++);
-    if (e.ids.empty()) polymerChains += (int)e.copies;
+    if (e.ids.empty()) polymerChains += checkedInt(e.copies, 1, 10000, "At most 10,000 copies");
   }
   int ligandAt = polymerChains;
   std::vector<std::pair<std::string, int>> residuesOfId;   // (a ligand chain's components: one for a SMILES, one a code)
@@ -893,7 +1039,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
       if (!set) residuesOfId.push_back({id, residues});
     }
     for (auto& id : e.ids) setAsym(id, ligandAt++);
-    if (e.ids.empty()) ligandAt += (int)e.copies;
+    if (e.ids.empty()) ligandAt += checkedInt(e.copies, 1, 10000, "At most 10,000 copies");
   }
   struct Pair { int fromAsym, fromResidue; std::string fromAtom; int toAsym, toResidue; std::string toAtom; int order = 1, metalcOrder = 1; };
   std::vector<Pair> bonds;
@@ -913,7 +1059,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
           refuse(where + " " + which + ": no chain \"" + chain + "\" in this job (it has " + (have.empty() ? "none named" : have) + ")");
         }
         const Json& r = side.a[1];
-        if (!r.isNumber() || !jsIsInteger(r.n) || r.n < 1) refuse(where + " " + which + ": residue " + jsString(&r) + " is not a position");
+        if (!r.isNumber() || !jsIsInteger(r.n) || r.n < 1 || r.n > INT32_MAX) refuse(where + " " + which + ": residue " + jsString(&r) + " is not a position");
         // (a ligand chain has as many residues as components - AlphaFold 3's "Invalid residue ID(s) in bond"; read as
         // its only component, ["B", 2, "C"] on an ACT bonded the ACT - web/job-json.js)
         for (auto& [k, residues] : residuesOfId)
@@ -971,7 +1117,8 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   bool carried = false;
   for (auto& e : out.entities) {
     if (!e.hasInlineMsa) continue;
-    for (int c = 0; c < (int)e.copies; ++c) {
+    const int copies = checkedInt(e.copies, 1, 10000, "At most 10,000 copies");
+    for (int c = 0; c < copies; ++c) {
       out.unpaired.push_back(e.unpairedMsa);
       out.paired.push_back(e.pairedMsa);
       if ((e.unpairedMsa.present && !e.unpairedMsa.text.empty()) || (e.pairedMsa.present && !e.pairedMsa.text.empty())) carried = true;
@@ -990,14 +1137,9 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   }
   if (singleSequence) out.notes.push_back("the file asks for no alignment on one chain or more");
   if (auto p = entitiesProblem(out.entities)) refuse(*p);
-  auto pageLabel = [](int asym) {
-    std::string label;
-    for (int at = asym; at >= 0; at = (int)std::floor(at / 26.0) - 1) label = std::string(1, (char)(65 + at % 26)) + label;
-    return label;
-  };
   for (auto& b : reaching) {
     auto side = [&](int asym, int residue, const std::string& atom) {
-      return pageLabel(asym) + std::to_string(residue) + (atom.empty() ? std::string() : ":" + atom);
+      return chainIdFromIndex(asym) + std::to_string(residue) + (atom.empty() ? std::string() : ":" + atom);
     };
     Entity c;
     c.type = "bond";
@@ -1024,8 +1166,8 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
         refuse(where + ": a token is [chain, residue] or [chain, residue, atom]");
       int asym = asymOfChain(&raw.a[0], where);
       const Json& r = raw.a[1];
-      if (!r.isNumber() || !jsIsInteger(r.n) || r.n < 1) refuse(where + ": residue " + jsString(&r) + " is not a position");
-      return pageLabel(asym) + jsNumber(r.n) + (raw.a.size() == 3 ? ":" + jsString(&raw.a[2]) : std::string());
+      if (!r.isNumber() || !jsIsInteger(r.n) || r.n < 1 || r.n > INT32_MAX) refuse(where + ": residue " + jsString(&r) + " is not a position");
+      return chainIdFromIndex(asym) + jsNumber(r.n) + (raw.a.size() == 3 ? ":" + jsString(&raw.a[2]) : std::string());
     };
     for (size_t index = 0; index < list->a.size(); ++index) {
       std::string where = "constraints[" + std::to_string(index) + "]";
@@ -1039,7 +1181,8 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
                                                           : std::vector<std::string>{"token1", "token2", "maxDistance", "force"};
       checkKeys(body, allowed, where);
       const Json* d = body.get("maxDistance");
-      if (Json::absent(d) || !d->isNumber() || !(d->n > 0)) refuse(where + ": maxDistance must be a positive number of Angstrom");
+      if (Json::absent(d) || !d->isNumber() || !std::isfinite(d->n) || !(d->n > 0) || d->n > (double)FLT_MAX)
+        refuse(where + ": maxDistance must be a positive finite number of Angstrom");
       if (const Json* f = body.get("force"); !Json::absent(f) && f->kind == Json::Bool && f->b)
         refuse(where + ": force (steering the sampler toward the constraint) is not implemented here");
       Entity c;
@@ -1052,7 +1195,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
         for (size_t k = 0; k < contacts->a.size(); ++k)
           listed += (k ? ", " : "") + endText(contacts->a[k], where + " contacts[" + std::to_string(k) + "]");
         c.type = "pocket";
-        c.value = pageLabel(binder) + ": " + listed + " @ " + jsNumber(d->n);
+        c.value = chainIdFromIndex(binder) + ": " + listed + " @ " + jsNumber(d->n);
       } else {
         const Json* t1 = body.get("token1");
         const Json* t2 = body.get("token2");
@@ -1086,13 +1229,14 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
         if (!pair.isArray() || pair.a.size() != 2) refuse(at + ": expected [[chain, residue], [chain, residue]]");
         std::vector<std::string> ends;
         for (auto& end : pair.a) {
-          if (!end.isArray() || end.a.size() != 2 || !end.a[1].isNumber() || !jsIsInteger(end.a[1].n) || end.a[1].n < 1)
+          if (!end.isArray() || end.a.size() != 2 || !end.a[1].isNumber() || !jsIsInteger(end.a[1].n) ||
+              end.a[1].n < 1 || end.a[1].n > (double)INT32_MAX)
             refuse(at + ": expected [[chain, residue], [chain, residue]]");
           std::string chain = jsString(&end.a[0]);
           int asym = -1;
           for (auto& [kk, v] : asymOfId) if (kk == chain) asym = v;
           if (asym < 0) refuse(at + ": no chain \"" + chain + "\" in this job");
-          ends.push_back(pageLabel(asym) + jsNumber(end.a[1].n));
+          ends.push_back(chainIdFromIndex(asym) + jsNumber(end.a[1].n));
         }
         if (used.count(ends[0]) || used.count(ends[1])) {
           dropped.push_back(name->s + " " + ends[0] + "-" + ends[1]);
@@ -1115,6 +1259,83 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   }
   if (const Json* n = job.get("name"); n != nullptr && n->isString()) out.name = n->s;
   if (const Json* u = job.get("userCCD"); u != nullptr && u->isString() && !trimWs(u->s).empty()) out.userCcd = u->s;
+  if (const Json* ebc = job.get("entityByChain"); !Json::absent(ebc)) {
+    if (!ebc->isObject()) refuse("entityByChain must be an object mapping chain IDs to non-empty entity labels");
+    const Expanded exp = expandEntities(out.entities);
+    const std::vector<std::string> ids = chainIdsByAsym(exp);
+    std::map<std::string, size_t> chainOfId;
+    for (size_t c = 0; c < ids.size(); ++c) chainOfId[ids[c]] = c;
+    for (const auto& [k, v] : ebc->o) {
+      if (!chainOfId.count(k)) refuse("entityByChain: unknown chain \"" + k + "\"");
+      if (out.entityByChain.count(k)) refuse("entityByChain: duplicate chain \"" + k + "\"");
+      if (!v.isString()) refuse("entityByChain[" + k + "] must be a string");
+      const std::string label = trimWs(v.s);
+      if (label.empty() || label == "?" || label == ".")
+        refuse("entityByChain[" + k + "] must be a non-empty, non-missing label");
+      out.entityByChain.emplace(k, label);
+    }
+    for (const auto& id : ids)
+      if (!out.entityByChain.count(id)) refuse("entityByChain: missing chain \"" + id + "\"");
+    // Chains sharing an explicit entity label must agree in kind and full residue context.
+    std::map<std::string, std::pair<std::string, std::vector<std::string>>> labelChem;
+    for (size_t c = 0; c < ids.size(); ++c) {
+      const std::string& label = out.entityByChain.at(ids[c]);
+      std::string kind;
+      std::vector<std::string> full;
+      if (c < exp.chains.size()) {
+        kind = exp.chainKinds[c];
+        full = fullPolymerCcdResidues(exp, c);
+      } else {
+        kind = "ligand";
+        full = {ligandSignature(exp.ligands[c - exp.chains.size()])};
+      }
+      auto it = labelChem.find(label);
+      if (it == labelChem.end()) labelChem.emplace(label, std::make_pair(kind, full));
+      else if (it->second.first != kind || it->second.second != full)
+        refuse("entityByChain: label \"" + label + "\" conflicts across chains (incompatible kind or full sequence context)");
+    }
+    out.hasEntityByChain = true;
+  }
+  if (const Json* charges = job.get("atomSiteCharges"); !Json::absent(charges)) {
+    if (!charges->isArray()) refuse("atomSiteCharges must be a list of [chainId, residue, atomName, charge]");
+    const Expanded exp = expandEntities(out.entities);
+    const std::vector<std::string> ids = chainIdsByAsym(exp);
+    std::map<std::string, int> maxResOfId;
+    for (size_t c = 0; c < ids.size(); ++c) {
+      if (c < exp.chains.size()) maxResOfId[ids[c]] = (int)exp.chains[c].size();
+      else {
+        const auto& l = exp.ligands[c - exp.chains.size()];
+        maxResOfId[ids[c]] = l.kind == LigandRef::Chain ? (int)l.codes.size() : 1;
+      }
+    }
+    std::set<std::tuple<std::string, int, std::string>> seenCharges;
+    for (size_t idx = 0; idx < charges->a.size(); ++idx) {
+      const std::string where = "atomSiteCharges[" + std::to_string(idx) + "]";
+      const Json& row = charges->a[idx];
+      if (!row.isArray() || row.a.size() != 4)
+        refuse(where + ": expected [chainId, residue, atomName, charge]");
+      if (!row.a[0].isString()) refuse(where + ": chainId must be a string");
+      const std::string chain = row.a[0].s;
+      auto it = maxResOfId.find(chain);
+      if (it == maxResOfId.end()) refuse(where + ": unknown chain \"" + chain + "\"");
+      if (!row.a[1].isNumber() || !jsIsInteger(row.a[1].n))
+        refuse(where + ": residue ordinal must be a whole number");
+      const int res = checkedInt(row.a[1].n, 1, it->second,
+                                 where + ": residue ordinal out of range for chain \"" + chain + "\"");
+      if (!row.a[2].isString()) refuse(where + ": atomName must be a string");
+      const std::string atom = trimWs(row.a[2].s);
+      if (atom.empty() || atom.size() > 4)
+        refuse(where + ": atomName \"" + row.a[2].s + "\" must be 1..4 printable ASCII characters");
+      for (unsigned char ch : atom)
+        if (ch < 32 || ch > 126) refuse(where + ": atomName contains non-ASCII character");
+      if (!row.a[3].isNumber() || !jsIsInteger(row.a[3].n))
+        refuse(where + ": charge must be an integer");
+      const int charge = checkedInt(row.a[3].n, -16, 16, where + ": charge out of range [-16, 16]");
+      if (!seenCharges.emplace(chain, res, atom).second)
+        refuse(where + ": duplicate charge key " + chain + ":" + std::to_string(res) + ":" + atom);
+      out.atomSiteCharges.push_back({chain, res, atom, charge});
+    }
+  }
   return out;
 }
 

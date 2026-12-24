@@ -62,6 +62,7 @@ struct Graph {
   std::set<std::pair<int, int>> bondSet;
   std::vector<std::pair<std::string, std::string>> labels;
   std::vector<std::pair<int, int>> residue;
+  std::vector<int> modelResidue;
   std::vector<int> mol;
   std::set<int> ordinaryX;
   std::map<int, std::set<int>> neighbors;          // keyed in insertion order of the JavaScript Map below
@@ -105,6 +106,7 @@ struct Graph {
     bondSet = std::set<std::pair<int, int>>(bonds.begin(), bonds.end());
     labels.resize(n);
     residue.resize(n);
+    modelResidue.resize(n);
     mol = F.molType;
     for (auto [lo, hi] : residues) {
       bool protein = F.molType[lo] == PROTEIN;
@@ -118,6 +120,7 @@ struct Graph {
       for (int i = lo; i < hi; ++i) {
         labels[i] = {isX ? tokenName(token) : name, names[i]};
         residue[i] = {F.atomAsym[lo], F.residueIdx[lo]};
+        modelResidue[i] = modelPosition(F, i);
         if (isX) ordinaryX.insert(i);
       }
     }
@@ -138,7 +141,7 @@ struct Graph {
       auto& ni = labels[i].second;
       auto& nj = labels[j].second;
       if (!sameResidue(i, j) && residue[i].first == residue[j].first && mol[i] == PROTEIN && mol[j] == PROTEIN && ni != nj
-          && (ni == "C" || nj == "C") && (ni == "N" || nj == "N") && std::abs(residue[i].second - residue[j].second) == 1)
+          && (ni == "C" || nj == "C") && (ni == "N" || nj == "N") && std::abs(modelResidue[i] - modelResidue[j]) == 1)
         peptideEdges.insert({i, j});
     }
   }
@@ -159,7 +162,7 @@ struct Graph {
     auto& b = labels[j].second;
     return !sameResidue(i, j) && mol[i] == mol[j] && (mol[i] == DNA || mol[i] == RNA) && a != b
            && (a == "O3'" || b == "O3'") && (a == "P" || b == "P") && residue[i].first == residue[j].first
-           && std::abs(residue[i].second - residue[j].second) == 1;
+           && std::abs(modelResidue[i] - modelResidue[j]) == 1;
   }
   bool isDisulfide(int i, int j) const {
     return labels[i] == std::make_pair(std::string("CYS"), std::string("SG")) && labels[j] == labels[i] && mol[i] == PROTEIN && mol[j] == PROTEIN;

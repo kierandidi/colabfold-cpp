@@ -209,6 +209,42 @@ class AnnotationTransportTest(unittest.TestCase):
         self.assertEqual(actual['_condition_distance_2_atom.idx1'], list(map(str, reversed(oxts))))
         self.assertEqual(actual['_condition_distance_2_atom.val0'], ['16.25', '16.25'])
 
+    def test_bioemu_ensemble_checks_each_sample(self):
+        self.prepare(fields(CIF))
+        self.run_native('bioemu2-featurise', self.native, f'--job={self.native / "job.json"}', '--physicality',
+                        *json.loads((self.native / 'featurise-flags.json').read_text()))
+        raw = self.prediction()
+        raw['_atom_site.label_asym_id'] = ['X'] * 9
+        self.output.write_text(text(raw))
+        conf = self.root / 'prediction_confidences.json'
+        full = json.loads(conf.read_text())
+        full.update(token_chain_ids=['X', 'X'], token_res_ids=[101, 102])
+        conf.write_text(json.dumps(full))
+        raw['_atom_site.Cartn_x'][raw['_atom_site.label_atom_id'].index('N')] = '40'
+        (self.root / 'prediction_sample-1.cif').write_text(text(raw))
+        self.run_native('finalize-output', f'--input={self.native / "job.json"}', f'--out={self.output}',
+                        '--family=bioemu2', '--all', '--physicality=no_violations')
+        reports = [json.loads((self.root / f'prediction{suffix}_physicality.json').read_text())
+                   for suffix in ('', '_sample-1')]
+        self.assertEqual([r['status'] for r in reports], ['passed', 'rejected'])
+        self.assertEqual(reports[1]['reason'], 'bad_bonds_backbone')
+
+    def test_bioemu_paired_query_and_chain_labels(self):
+        output = self.root / 'out'
+        job = {'name': 'query', 'modelSeeds': [1], 'sequences': [
+            {'protein': {'id': label, 'sequence': seq, 'unpairedMsa': f'>q\n{seq}\n',
+                         'pairedMsa': f'>q\n{seq}\n>hit\n{seq}\n'}} for label, seq in [('A', 'ACDE'), ('B', 'WAYG')]]}
+        for correct in (True, False):
+            with self.subTest(correct=correct):
+                if not correct:
+                    job['sequences'][0]['protein']['pairedMsa'] = '>q\nGGGG\n>hit\nACDF\n'
+                source = self.root / 'queries.json'
+                source.write_text(json.dumps(job))
+                self.run_native('bioemu2-featurise', output, f'--job={source}', error=None if correct else 'query')
+        self.run_native('bioemu2-featurise', output, '--sequence=' + ':'.join(['A'] * 27))
+        ids = json.loads((output / 'confidence.template.json').read_text())['token_chain_ids']
+        self.assertEqual(ids, list('ABCDEFGHIJKLMNOPQRSTUVWXYZ') + ['AA'])
+
     def test_bioemu_oxt_does_not_change_physicality_or_confidence(self):
         source = self.annotated()
         self.prepare(source)

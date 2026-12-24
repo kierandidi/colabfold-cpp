@@ -254,6 +254,7 @@ struct Node {
 
 class Parser {
  public:
+  static constexpr int MAX_DEPTH = 128;
   explicit Parser(const string& src) : toks_(tokenize(src)) {}
   Node parse() {
     Node tree = expression();
@@ -263,8 +264,16 @@ class Parser {
   }
 
  private:
+  struct DepthGuard {
+    int& d;
+    explicit DepthGuard(int& depth) : d(depth) {
+      if (++d > MAX_DEPTH) throw SyntaxError("selection expression nested too deeply");
+    }
+    ~DepthGuard() { --d; }
+  };
   vector<Tok> toks_;
   size_t p_ = 0;
+  int depth_ = 0;
   const Tok& peek(size_t k = 0) const { return toks_[std::min(p_ + k, toks_.size() - 1)]; }
   bool isOp(const char* v, size_t k = 0) const { return peek(k).t == Tok::OP && peek(k).v == v; }
   bool isKw(const char* v, size_t k = 0) const { return peek(k).t == Tok::KW && peek(k).v == v; }
@@ -274,6 +283,7 @@ class Parser {
   }
 
   Node expression() {
+    DepthGuard guard(depth_);
     Node e = orTest();
     if (isKw("if")) throw Error("Unsupported node type: IfExp");
     return e;
@@ -291,6 +301,7 @@ class Parser {
   Node andTest() { return boolOf("and", &Parser::notTest); }
   Node notTest() {
     if (isKw("not")) {
+      DepthGuard guard(depth_);
       ++p_;
       Node n{Node::UNARY};
       n.op = "not";
@@ -331,20 +342,24 @@ class Parser {
   }
   Node binary(Node (Parser::*next)(), std::initializer_list<const char*> ops) {
     Node left = (this->*next)();
+    int chain = 0;
     for (;;) {
       const char* hit = nullptr;
       for (const char* o : ops) if (isOp(o)) hit = o;
       if (!hit) return left;
+      if (depth_ + ++chain > MAX_DEPTH)
+        throw SyntaxError("selection expression nested too deeply");
       ++p_;
       Node n{Node::BINOP};
       n.op = hit;
-      n.kids.push_back(left);
+      n.kids.push_back(std::move(left));
       n.kids.push_back((this->*next)());
-      left = n;
+      left = std::move(n);
     }
   }
   Node factor() {
     if (isOp("+") || isOp("-") || isOp("~")) {
+      DepthGuard guard(depth_);
       Node n{Node::UNARY};
       n.op = peek().v;
       ++p_;
@@ -356,6 +371,7 @@ class Parser {
   Node power() {
     Node base = primary();
     if (isOp("**")) {
+      DepthGuard guard(depth_);
       ++p_;
       Node n{Node::BINOP};
       n.op = "**";
@@ -374,11 +390,14 @@ class Parser {
 
   Node primary() {
     Node node = atom();
+    int chain = 0;
     for (;;) {
       if (isOp("(")) {
+        if (depth_ + ++chain > MAX_DEPTH)
+          throw SyntaxError("selection expression nested too deeply");
         ++p_;
         Node call{Node::CALL};
-        call.kids.push_back(node);   // the function, then the arguments
+        call.kids.push_back(std::move(node));   // the function, then the arguments
         while (!isOp(")")) {
           if (peek().t == Tok::NAME && isOp("=", 1)) call.keywords = true;
           if (isOp("*") || isOp("**")) throw Error("Unsupported node type: Starred");
@@ -387,7 +406,7 @@ class Parser {
           else break;
         }
         expectOp(")");
-        node = call;
+        node = std::move(call);
       } else if (isOp("[")) {
         throw Error("Unsupported node type: Subscript");
       } else if (isOp(".")) {
@@ -960,13 +979,23 @@ inline vector<Field> parseField(const string& raw, bool isResId) {
           const size_t hi0 = hi;
           while (hi < item.size() && isdigit((unsigned char)item[hi])) ++hi;
           if (hi > hi0 && hi == item.size()) {
+            errno = 0;
             const long long s = strtoll(item.substr(0, at).c_str(), nullptr, 10);
+            const bool errS = errno == ERANGE;
+            errno = 0;
             const long long e = strtoll(item.substr(at + 1).c_str(), nullptr, 10);
+            const bool errE = errno == ERANGE;
+            if (errS || errE) throw Error("Selection res_id range out of bounds: '" + item + "'");
+            constexpr size_t MAX_RANGE = 100000;
+            const uint64_t span = s <= e ? (uint64_t)e - (uint64_t)s : (uint64_t)s - (uint64_t)e;
+            if (span >= MAX_RANGE || out.size() + (size_t)span + 1 > MAX_RANGE)
+              throw Error("Selection res_id range too large: '" + item + "'");
             const long long step = s <= e ? 1 : -1;
-            for (long long k = s; step > 0 ? k <= e : k >= e; k += step) {
+            for (long long k = s; ; k += step) {
               Field f;
               f.id = k;
               out.push_back(f);
+              if (k == e) break;
             }
             continue;
           }
@@ -1033,9 +1062,10 @@ inline vector<Q> pathMask(const atoms::AtomArray& a, const string& query) {
 
 // ---------------------------------------------------------------- the evaluator
 
-inline Val evaluate(const Node& node, const atoms::AtomArray& a) {
+inline Val evaluate(const Node& node, const atoms::AtomArray& a, int depth = 0) {
+  if (depth > Parser::MAX_DEPTH) throw Error("Selection expression nested too deeply");
   const size_t n = a.n();
-  auto ev = [&](const Node& x) { return evaluate(x, a); };
+  auto ev = [&](const Node& x) { return evaluate(x, a, depth + 1); };
   switch (node.k) {
     case Node::CONST: return scv(node.v);
     case Node::LIST:

@@ -68,7 +68,7 @@ inline std::vector<int> boltzAffinityCrop(const Batch& b, const std::vector<floa
   std::vector<int> atoms(T, 0);
   for (int t = 0; t < T; ++t) {
     int at = -1, live = 0;
-    const std::string want = b.isLigand[t] ? "" : (b.isDna[t] || b.isRna[t]) ? "C1'" : "CA";
+    const std::string want = (b.isLigand[t] || b.isModified[t]) ? "" : (b.isDna[t] || b.isRna[t]) ? "C1'" : "CA";
     for (int a = 0; a < D; ++a) {
       const size_t flat = (size_t)t * D + a;
       if (!(b.refMask[flat] > 0)) continue;
@@ -177,6 +177,7 @@ inline void cropBatch(Batch& b, const std::vector<int>& keep, bool paddedKeys, b
   perToken(b.residueIndex, 1); perToken(b.asymId, 1); perToken(b.entityId, 1); perToken(b.symId, 1); perToken(b.seqMask, 1);
   perToken(b.outputAsymId, 1); perToken(b.residueOfToken, 1);
   perToken(b.isDna, 1); perToken(b.isRna, 1); perToken(b.isLigand, 1); perToken(b.isModified, 1);
+  perToken(b.cyclicPeriod, 1);
   perToken(b.refPos, (size_t)D * 3); perToken(b.refMask, D); perToken(b.predDenseAtomMask, D); perToken(b.refElement, D);
   perToken(b.refCharge, D); perToken(b.refAtomNameChars, (size_t)D * 4); perToken(b.refSpaceUid, D);
   perToken(b.displayAtomNameChars, (size_t)D * 4);

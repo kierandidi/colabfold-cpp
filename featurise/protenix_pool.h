@@ -99,7 +99,7 @@ struct PxChain { std::string sequence, kind, paired, unpaired; };
 inline bool applyProtenixMsa(Batch& b, const std::vector<PxChain>& chains) {
   const int T = b.tokens, C = (int)chains.size();
   bool any = false;
-  for (auto& c : chains) if (c.kind == "protein" && (pxParse(c.unpaired).seqs.size() > 1 || pxParse(c.paired).seqs.size() > 1)) any = true;
+  for (auto& c : chains) if ((c.kind == "protein" || c.kind == "rna") && (pxParse(c.unpaired).seqs.size() > 1 || pxParse(c.paired).seqs.size() > 1)) any = true;
   if (!any) return false;
   std::set<std::string> uniqueProteins;
   for (auto& c : chains) if (c.kind == "protein") uniqueProteins.insert(c.sequence);

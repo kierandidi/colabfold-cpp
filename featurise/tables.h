@@ -11,6 +11,8 @@
 #include <map>
 #include <vector>
 
+#include "elements.h"
+
 namespace lf {
 
 struct ConformerAtom { int slot; const char* name; int element; double charge, x, y, z; };

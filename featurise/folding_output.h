@@ -451,6 +451,21 @@ inline std::map<std::string,std::string> mapChains(const std::vector<std::string
   return chains;
 }
 
+inline Json samplePhysicality(const Category& sites, const Json* bioemuRef, const std::string& physicalityMode) {
+  const auto* topology = bioemuRef ? bioemuRef->get("physicality") : nullptr;
+  if (!topology) throw std::runtime_error("Native BioEmu2 input lacks expected physicality topology; rebuild its featurizer");
+  std::map<Endpoint,bioemu2::physicality::Point> emitted;
+  for (size_t i=0;i<sites.at("id").size();++i)
+    emitted[endpoint(sites,"",i)]={jsNumberOf(at(sites,"Cartn_x",i)),jsNumberOf(at(sites,"Cartn_y",i)),jsNumberOf(at(sites,"Cartn_z",i))};
+  std::vector<bioemu2::physicality::Point> coordinates;
+  for (const auto& row:topology->get("atomKeys")->a) {
+    const Endpoint key{row.a.at(0).s,integer(row.a.at(1),"physicality residue",INT32_MIN),row.a.at(2).s};
+    const auto found=emitted.find(key);
+    coordinates.push_back(found==emitted.end()?bioemu2::physicality::Point{NAN,NAN,NAN}:found->second);
+  }
+  return bioemu2::physicality::check(*topology,coordinates,physicalityMode);
+}
+
 inline void finalizeOne(const Json& job, const Block* annotationSource, const Json* bioemuRef,
                         const fs::path& output, const std::string& model, const std::string& physicalityMode = "high_quality") {
   auto predicted = cif(read(output));
@@ -491,20 +506,7 @@ inline void finalizeOne(const Json& job, const Block* annotationSource, const Js
   field(full, "atom_chain_ids") = atomChains; field(full, "atom_plddts") = plddts;
   aggregate(summary, full, model != "bioemu2");
   Json physicality;
-  if (model == "bioemu2") {
-    const auto* topology = bioemuRef ? bioemuRef->get("physicality") : nullptr;
-    if (!topology) throw std::runtime_error("Native BioEmu2 input lacks expected physicality topology; rebuild its featurizer");
-    std::map<Endpoint,bioemu2::physicality::Point> emitted;
-    for (size_t i=0;i<sites.at("id").size();++i)
-      emitted[endpoint(sites,"",i)]={jsNumberOf(at(sites,"Cartn_x",i)),jsNumberOf(at(sites,"Cartn_y",i)),jsNumberOf(at(sites,"Cartn_z",i))};
-    std::vector<bioemu2::physicality::Point> coordinates;
-    for (const auto& row:topology->get("atomKeys")->a) {
-      const Endpoint key{row.a.at(0).s,integer(row.a.at(1),"physicality residue",INT32_MIN),row.a.at(2).s};
-      const auto found=emitted.find(key);
-      coordinates.push_back(found==emitted.end()?bioemu2::physicality::Point{NAN,NAN,NAN}:found->second);
-    }
-    physicality=bioemu2::physicality::check(*topology,coordinates,physicalityMode);
-  }
+  if (model == "bioemu2") physicality = samplePhysicality(sites, bioemuRef, physicalityMode);
   // Confidence and physicality describe predicted atoms only. An unresolved
   // canonical terminal OXT can still retain its authored annotation endpoint.
   if (annotationSource) restoreAnnotations(predicted, *annotationSource, job);
@@ -515,15 +517,18 @@ inline void finalizeOne(const Json& job, const Block* annotationSource, const Js
 }
 
 // Finalize a BioEmu2 ensemble sidecar CIF (<stem>_sample-<k>.cif), which has no per-sample confidence JSON.
-inline void finalizeCifOnly(const Json& job, const Block* annotationSource, const fs::path& output, const std::string& model) {
+inline void finalizeCifOnly(const Json& job, const Block* annotationSource, const fs::path& output, const std::string& model,
+                            const Json* ref, const std::string& mode) {
   auto predicted = cif(read(output));
   const auto& sites = predicted.at("atom_site");
   std::vector<std::string> native;
   for (const auto& c : sites.at("label_asym_id"))
     if (std::find(native.begin(), native.end(), c) == native.end()) native.push_back(c);
   publishCif(predicted, job, mapChains(native, job, model));
+  const auto physicality = samplePhysicality(sites, ref, mode);
   if (annotationSource) restoreAnnotations(predicted, *annotationSource, job);
   write(output, serialize(predicted));
+  write((output.parent_path() / output.stem()).string() + "_physicality.json", dump(physicality));
 }
 
 inline void finalize(const fs::path& source, const fs::path& output, const std::string& model, const std::string& physicalityMode = "high_quality") {
@@ -649,7 +654,7 @@ inline void finalizeAll(const fs::path& jobPath, const fs::path& output, const s
   }
   std::sort(sidecars.begin(), sidecars.end());
   for (const auto& sc : sidecars) {
-    if (model == "bioemu2") finalizeCifOnly(job, annPtr, sc, model);
+    if (model == "bioemu2") finalizeCifOnly(job, annPtr, sc, model, refPtr, physicalityMode);
     else finalizeOne(job, annPtr, refPtr, sc, model, physicalityMode);
   }
 }

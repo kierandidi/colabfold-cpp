@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "../../structure.h"
+#include "../../featurise/elements.h"
 
 inline std::vector<ScoreAtom> scoreAtoms(const std::string& dataDir) {
   std::vector<ScoreAtom> out;
@@ -66,7 +67,8 @@ inline std::vector<ScoreAtom> scoreAtoms(const std::string& dataDir) {
     for (int c = 0; c < 4; ++c) { int ch = names[i * 4 + c]; if (ch > 0) a.name += (char)(ch + 32); }
     a.res = aatype[t] >= 0 && aatype[t] < 20 ? RES[aatype[t]] : "UNK"; a.comp = a.res;
     a.chain = chainLabel(chain[t]); a.seq = resIdx[t];
-    a.element = elem[i] == 1 ? "H" : "C";
+    const auto& symbols = lf::elementSymbols();
+    a.element = elem[i] > 0 && (size_t)elem[i] <= symbols.size() ? symbols[elem[i] - 1] : "X";
     out.push_back(a);
   }
   return out;
@@ -82,7 +84,7 @@ inline float maxAccessible(char aa) {
   return it == m.end() ? 106.f : it->second;
 }
 
-// coordinates as the PDB carries them (three decimals), which is what AF3 scores
+// Coordinates at PDB precision for the DSSP and Protenix helpers.
 inline float pdbRound(float v) { char b[32]; snprintf(b, sizeof b, "%.3f", v); return std::strtof(b, nullptr); }
 
 inline bool hasClash(const std::vector<ScoreAtom>& atoms, const std::vector<ScoreChain>& chains, const float* x) {
@@ -93,11 +95,11 @@ inline bool hasClash(const std::vector<ScoreAtom>& atoms, const std::vector<Scor
     if (!chains[c].polymer) continue;
     for (auto& r : chains[c].residues) for (size_t i : r.atoms) {
       const ScoreAtom& a = atoms[i];
-      pts.push_back({ pdbRound(x[a.slot * 3]), pdbRound(x[a.slot * 3 + 1]), pdbRound(x[a.slot * 3 + 2]), (int)c, a.seq });
+      pts.push_back({ x[a.slot * 3], x[a.slot * 3 + 1], x[a.slot * 3 + 2], (int)c, a.seq });
     }
   }
   if (pts.empty()) return false;
-  const float R = 1.1f;
+  constexpr double R = 1.1;
   auto cell = [&](float v) { return (long)std::floor(v / R); };
   std::unordered_map<long long, std::vector<int>> grid;
   auto key = [](long a, long b, long c) { return ((a & 0x1FFFFF) << 42) | ((b & 0x1FFFFF) << 21) | (c & 0x1FFFFF); };
@@ -257,18 +259,22 @@ inline const FoldAtoms& foldAtoms() {
 // ranking_score = 0.8 iptm + 0.2 ptm + 0.5 * disorder(= 0) - 100 has_clash, calculate_iptm 0 for one chain, the same
 // af3_clash; with AF3's +0.5 x disorder its near-tied samples were ranked by disorder alone)
 inline bool protenixScores() { return M.flag("trunk.dialect.protenixScores") || M.flag("trunk.dialect.structuralTokens"); }
-inline double familyIptm(double iptm) { return protenixScores() && std::isnan(iptm) ? 0.0 : iptm; }
+inline bool chainPairScores() { return protenixScores() || M.flag("trunk.dialect.chaiConfidence"); }
+inline double familyIptm(double iptm) {
+  return (chainPairScores() || M.flag("trunk.dialect.chiralCentres")) && std::isnan(iptm) ? 0.0 : iptm;
+}
 // Protenix's clash test (af3-any-model has_clash_helixfold3, HelixFold3's get_has_clash): over polymer atoms only, a
 // pair of chains clashes when more than 100 atom PAIRS sit closer than 1.1 A, or more than half the smaller chain's
 // atom count; one polymer chain never clashes
-inline bool hasClashChainPairs(const std::vector<ScoreAtom>& atoms, const std::vector<ScoreChain>& chains, const float* x) {
+inline bool hasClashChainPairs(const std::vector<ScoreAtom>& atoms, const std::vector<ScoreChain>& chains, const float* x, bool chai = false) {
   std::vector<std::vector<std::array<float, 3>>> poly;
   for (auto& c : chains) {
     if (!c.polymer) continue;
     poly.emplace_back();
     for (auto& r : c.residues) for (size_t i : r.atoms) {
       const size_t sl = atoms[i].slot;
-      poly.back().push_back({ pdbRound(x[sl * 3]), pdbRound(x[sl * 3 + 1]), pdbRound(x[sl * 3 + 2]) });
+      if (chai) poly.back().push_back({x[sl * 3], x[sl * 3 + 1], x[sl * 3 + 2]});
+      else poly.back().push_back({ pdbRound(x[sl * 3]), pdbRound(x[sl * 3 + 1]), pdbRound(x[sl * 3 + 2]) });
     }
   }
   for (size_t a = 0; a + 1 < poly.size(); ++a)
@@ -278,18 +284,19 @@ inline bool hasClashChainPairs(const std::vector<ScoreAtom>& atoms, const std::v
         const double dx = (double)p[0] - q[0], dy = (double)p[1] - q[1], dz = (double)p[2] - q[2];
         if (dx * dx + dy * dy + dz * dz < 1.1 * 1.1) close += 1;
       }
-      if (close > 100 || close / (double)std::min(poly[a].size(), poly[b].size()) > 0.5) return true;
+      const double limit = std::min(100.0, 0.5 * std::min(poly[a].size(), poly[b].size()));
+      if (chai ? close >= limit : close > limit) return true;
     }
   return false;
 }
 struct StructureScores { bool clash; double disordered; };
 inline StructureScores structureScores(const std::vector<float>& x) {
   const FoldAtoms& fa = foldAtoms();
-  return { protenixScores() ? hasClashChainPairs(fa.atoms, fa.chains, x.data()) : hasClash(fa.atoms, fa.chains, x.data()),
+  return { chainPairScores() ? hasClashChainPairs(fa.atoms, fa.chains, x.data(), M.flag("trunk.dialect.chaiConfidence")) : hasClash(fa.atoms, fa.chains, x.data()),
            fractionDisordered(fa.atoms, fa.chains, x.data()) };
 }
 inline double rankingScore(double ptm, double iptm, const StructureScores& s) {
-  if (protenixScores()) return 0.8 * familyIptm(iptm) + 0.2 * ptm - 100.0 * (s.clash ? 1 : 0);
+  if (chainPairScores()) return 0.8 * familyIptm(iptm) + 0.2 * ptm - 100.0 * (s.clash ? 1 : 0);
   double base = std::isnan(iptm) ? ptm : 0.8 * iptm + 0.2 * ptm;
   return base + 0.5 * s.disordered - 100.0 * (s.clash ? 1 : 0);
 }

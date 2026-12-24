@@ -17,7 +17,7 @@ namespace lf {
 struct ChaiRow { std::vector<int> tokens, deletions; };
 
 // chai's a3m tokeniser over one row (width < 0: every column)
-inline ChaiRow chaiTokenise(const std::string& row, long width = -1) {
+inline ChaiRow chaiTokenise(const std::string& row, long width = -1, int maxDeletion = 255) {
   static const std::string PROTEIN = "ARNDCQEGHILKMFPSTWYV";
   ChaiRow out;
   int lower = 0;
@@ -26,7 +26,7 @@ inline ChaiRow chaiTokenise(const std::string& row, long width = -1) {
       if (width >= 0 && (long)out.tokens.size() >= width) break;
       size_t index = PROTEIN.find((char)ch);
       out.tokens.push_back(ch == '-' ? MSA_GAP : index != std::string::npos ? (int)index : 20);
-      out.deletions.push_back(std::min(lower, 255));
+      out.deletions.push_back(std::min(lower, maxDeletion));
       lower = 0;
     } else if (ch >= 'a' && ch <= 'z') {
       ++lower;

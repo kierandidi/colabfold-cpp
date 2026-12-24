@@ -850,7 +850,7 @@ vector<std::pair<int, int>> polymerBondsToAdd(const AtomSite& a, const vector<Bo
   for (size_t r = 0; r + 2 < starts.size(); ++r) {
     const int s1 = starts[r], e1 = starts[r + 1], s2 = starts[r + 1], e2 = starts[r + 2];
     if (a.chainId[s1] != a.chainId[s2]) continue;
-    if (a.resId[s2] - a.resId[s1] > 1) continue;
+    if ((int64_t)a.resId[s2] - (int64_t)a.resId[s1] > 1) continue;
     const std::pair<string, string> atoms1 = polymerizationAtoms(a.resName[s1], a.chainType[s1]);
     const std::pair<string, string> atoms2 = polymerizationAtoms(a.resName[s2], a.chainType[s2]);
     if (atoms1.first.empty() || atoms2.second.empty()) continue;

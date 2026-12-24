@@ -30,7 +30,8 @@ struct Esmfold2Export { Entries entries; std::string pdb, components; std::vecto
 // Structural topology includes implicit polymer links. Only known single C-N
 // or O3'-P links between adjacent standard residues are implicit; public JSON bonds are
 // added covalent restraints. JSON endpoints always use sequence positions.
-inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, const Json& raw) {
+inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, const Json& raw,
+                                                       const ResidueNumbers& modelNumbers = {}) {
   const Json& job = raw.isArray() ? raw.a.at(0) : raw;
   const Json* topology = job.get("_bondsAreTopology");
   if (topology && topology->kind != Json::Bool) throw std::runtime_error("_bondsAreTopology must be boolean");
@@ -52,6 +53,11 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
     for (const auto& m : request.modifications) if (m.chain == e.asym && m.position == e.residue) return true;
     return false;
   };
+  auto modelPos = [&](const BondEnd& e) {
+    auto it = modelNumbers.find(e.asym + 1);
+    return it != modelNumbers.end() && e.residue >= 1 && e.residue <= (int)it->second.size()
+         ? it->second[e.residue - 1] : e.residue;
+  };
   std::vector<DeclaredBond> retained;
   for (size_t i = 0; i < request.bonds.size(); ++i) {
     const auto& bond = request.bonds[i];
@@ -63,7 +69,7 @@ inline std::vector<DeclaredBond> esmfold2DeclaredBonds(const Expanded& request, 
       const auto &a = bond.from, &b = bond.to;
       if (isTopology && single && a.asym == b.asym && letter(a) && letter(b) && a.hasAtom && b.hasAtom &&
           implicitBackboneLink(request.chainKinds[a.asym], letter(a), letter(b), modified(a), modified(b),
-                               a.residue, a.atom, b.residue, b.atom)) continue;
+                               modelPos(a), a.atom, modelPos(b), b.atom)) continue;
     }
     retained.push_back(bond);
   }
@@ -97,15 +103,17 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
                              " [--smiles=OCC(O)CO|...] [--modify=SEP@3[@chain]] | --job=<AF3 job.json>");
   std::string kinds = args.option("kinds");
   ComponentSource components(args);
+  Job job;
   Expanded request;
   std::vector<DeclaredBond> declaredBonds;
   bool haveJob = false;
   double jobSeed = -1;       // the job's modelSeeds[0], recorded as job.seed (af3's): the port folds with it unless --seed
   std::vector<OptText> jobUnpaired, jobPaired;
+  ResidueNumbering numbering = readResidueNumbering(args);
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     const std::string text = readFile(args.option("job"));
-    Job job = jobFromJson(text);
+    job = jobFromJson(text);
     if (job.hasSeed) jobSeed = job.seed;
     for (auto& note : job.notes) out.said.push_back("job: " + note);
     if (job.hasAlignments && args.option("a3m").empty()) {
@@ -117,7 +125,17 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     checkConstraints(request.constraints, "esmfold2", "ESMFold2");
     for (auto& t : request.templates)
       if (t.second.kind == "upload") throw std::runtime_error("ESMFold2 takes no template; this job has one");
-    declaredBonds = esmfold2DeclaredBonds(request, parseJson(text));
+    for (size_t c = 0; c < request.chains.size() && c < request.proteinContexts.size(); ++c) {
+      if (!request.proteinContexts[c].present) continue;
+      const auto& ctx = request.proteinContexts[c];
+      std::vector<int> want(ctx.indices.size());
+      for (size_t k = 0; k < ctx.indices.size(); ++k) want[k] = ctx.indices[k] + 1;
+      auto it = numbering.model.find((int)c + 1);
+      if (it == numbering.model.end()) numbering.model.emplace((int)c + 1, std::move(want));
+      else if (it->second != want)
+        throw std::runtime_error("ESMFold2 modelResidueNumbering disagrees with proteinContext for chain " + out.chainIds[c]);
+    }
+    declaredBonds = esmfold2DeclaredBonds(request, parseJson(text), numbering.model);
     haveJob = true;
     sequence = request.sequence;
     kinds.clear();
@@ -168,7 +186,6 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   o.atomizedBackboneBonds = 3;       // (esm links protein UNK, including plain X, to consecutive neighbours)
   o.esmfold2Conformers = true;      // (every standard residue on biohub's ccd.pkl Computed conformer, raw)
   o.hasUnpairedFrom = false;
-  const auto numbering = readResidueNumbering(args);
   o.modelResidueNumbers = numbering.model;
   Batch b = featuriseProtein(sequence, o);
   const int T = b.tokens, dense = b.dense, CLASSES = 33, UNKNOWN = 22;
@@ -201,6 +218,35 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         refSpaceUid[at] = b.refSpaceUid[from]; atomToToken[at] = t; denseSlot[at] = from; mask[at] = 1;
         ++at;
       }
+    if (haveJob && !job.atomSiteCharges.empty()) {
+      using Name4 = std::array<int, 4>;
+      using AtomKey = std::tuple<std::string, int, Name4>;
+      std::map<AtomKey, int> atomByKey;
+      std::set<AtomKey> ambiguousKeys;
+      for (int i = 0; i < at; ++i) {
+        const int t = atomToToken[i];
+        const int c = b.asymId[t] - 1;
+        const std::string& cid = out.chainIds.at((size_t)c);
+        const int resOrd = b.residueIndex[t];
+        const Name4 enc = {refNames[i * 4], refNames[i * 4 + 1], refNames[i * 4 + 2], refNames[i * 4 + 3]};
+        AtomKey key{cid, resOrd, enc};
+        auto [it, inserted] = atomByKey.emplace(std::move(key), i);
+        if (!inserted) ambiguousKeys.insert(it->first);
+      }
+      for (const auto& q : job.atomSiteCharges) {
+        Name4 enc = {0, 0, 0, 0};
+        for (size_t i = 0; i < q.atom.size() && i < 4; ++i) enc[i] = (unsigned char)q.atom[i] - 32;
+        AtomKey key{q.chain, q.residue, enc};
+        if (ambiguousKeys.count(key))
+          throw std::runtime_error("atomSiteCharges: ambiguous atom-name encoding for " + q.chain + ":" +
+                                   std::to_string(q.residue) + ":" + q.atom);
+        auto it = atomByKey.find(key);
+        if (it == atomByKey.end())
+          throw std::runtime_error("atomSiteCharges: atom " + q.chain + ":" + std::to_string(q.residue) + ":" +
+                                   q.atom + " not found in live atoms");
+        refCharge[it->second] = (float)q.charge;
+      }
+    }
   }
   // AF3_TO_ESMFOLD2_AATYPE and AATYPE_TO_ESM_ID
   auto esmfold2Aatype = [&](int af3) {
@@ -228,6 +274,30 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   auto zeroBase = [](const std::vector<int>& v) { std::vector<int> o(v.size()); for (size_t i = 0; i < v.size(); ++i) o[i] = v[i] - 1; return o; };
   std::vector<int> residueIndex = zeroBase(numberedResidues(b, numbering.model)), tokenIndex = zeroBase(b.tokenIndex), asymId = zeroBase(b.asymId),
                    entityId = zeroBase(b.entityId), symId = zeroBase(b.symId);
+  if (haveJob) {
+    bool anyContext = false;
+    for (const auto& pc : request.proteinContexts) anyContext |= pc.present;
+    if (job.hasEntityByChain || anyContext) {
+      const size_t nChains = out.chainIds.size();
+      using ChainKey = std::pair<std::string, std::vector<std::string>>;
+      std::map<ChainKey, int> groups;
+      std::vector<int> copies, chainEntity(nChains, 0), chainSym(nChains, 0);
+      for (size_t c = 0; c < nChains; ++c) {
+        ChainKey key;
+        if (job.hasEntityByChain) key = {"E", {job.entityByChain.at(out.chainIds[c])}};
+        else if (c < request.chains.size()) key = {"P:" + request.chainKinds[c], fullPolymerCcdResidues(request, c)};
+        else key = {"L", {ligandSignature(request.ligands[c - request.chains.size()])}};
+        auto [it, inserted] = groups.emplace(std::move(key), (int)groups.size());
+        if (inserted) copies.push_back(0);
+        chainEntity[c] = it->second;
+        chainSym[c] = copies[it->second]++;
+      }
+      for (int t = 0; t < T; ++t) {
+        entityId[t] = chainEntity.at((size_t)asymId[t]);
+        symId[t] = chainSym.at((size_t)asymId[t]);
+      }
+    }
+  }
   Entries& E = out.entries;
   E.i("residue_index", residueIndex); E.i("token_index", tokenIndex); E.i("asym_id", asymId);
   E.i("entity_id", entityId); E.i("sym_id", symId); E.i("mol_type", molType);
@@ -381,34 +451,40 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       for (size_t i = 0; i < c; ++i)
         if ((i >= chainKinds.size() || chainKinds[i] == "protein") && chainSeqs[i] == chainSeqs[c]) { twin = i; break; }
       const int twinAsym = twin < c && twin < firstToken.size() ? firstToken[twin].first : -1;
-      if (!path.empty()) m = parse(readFile(path));
-      else if (hasJobPaired || hasJobUnpaired) {
-        if (hasJobPaired) m = parse(jobPaired[c].text);
+      std::vector<int> query;
+      for (char ch : chainSeqs[c]) query.push_back(code(ch));
+      auto checkMsa = [&](const Msa& src) {
+        if (src.rows.empty() || src.rows[0] != query)
+          throw std::runtime_error("ESMFold2 MSA query is not its sequence (expected an ungapped query)");
+        for (const auto& row : src.rows)
+          if (row.size() != query.size()) throw std::runtime_error("ESMFold2 MSA row has wrong aligned length");
+      };
+      if (!path.empty()) {
+        m = parse(readFile(path));
+        checkMsa(m);
+      } else if (hasJobPaired || hasJobUnpaired) {
+        if (hasJobPaired) {
+          m = parse(jobPaired[c].text);
+          checkMsa(m);
+        }
         if (hasJobUnpaired) {
           Msa u = parse(jobUnpaired[c].text);
+          checkMsa(u);
           if (m.rows.empty()) m = std::move(u);
           else {
-            const size_t start = (!u.rows.empty() && u.rows[0] == m.rows[0]) ? 1 : 0;
-            for (size_t r = start; r < u.rows.size(); ++r) {
+            for (size_t r = 1; r < u.rows.size(); ++r) {
               m.rows.push_back(std::move(u.rows[r]));
               m.dels.push_back(std::move(u.dels[r]));
             }
           }
         }
-      } else if (!args.option("a3m").empty() && proteinAt > a3ms.size() && twinAsym >= 0 && chainMsa.count(twinAsym))
+      } else if (!args.option("a3m").empty() && proteinAt > a3ms.size() && twinAsym >= 0 && chainMsa.count(twinAsym)) {
         m = chainMsa[twinAsym];   // (esm gives every copy its entry's)
-      else {
-        std::vector<int> r;
-        for (char ch : chainSeqs[c]) r.push_back(code(ch));
-        m.rows.push_back(r);
+        checkMsa(m);
+      } else {
+        m.rows.push_back(query);
         m.dels.push_back(std::vector<double>(chainSeqs[c].size(), 0));
       }
-      std::vector<int> query;
-      for (char ch : chainSeqs[c]) query.push_back(code(ch));
-      if (m.rows.empty() || m.rows[0] != query)
-        throw std::runtime_error("ESMFold2 MSA query is not its sequence (expected an ungapped query)");
-      for (const auto& row : m.rows)
-        if (row.size() != query.size()) throw std::runtime_error("ESMFold2 MSA row has wrong aligned length");
       if (c < firstToken.size()) chainMsa[firstToken[c].first] = m;
     }
     size_t deepest = 1;
@@ -417,7 +493,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     int maxMsa = 16384;
     if (!args.option("max-msa").empty()) {
       double asked = jsNumberOf(args.option("max-msa"));
-      if (!(asked >= 1) || asked != std::floor(asked))
+      if (!std::isfinite(asked) || !(asked >= 1) || asked > INT32_MAX || asked != std::floor(asked))
         throw std::runtime_error("ESMFold2 Max MSA " + args.option("max-msa") + ": want a whole number of rows");
       maxMsa = (int)asked;
     }
@@ -439,13 +515,18 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
         dels[(size_t)r * T + t] = inside ? (float)m.dels[r][col] : NAN;
       }
     }
-    std::vector<float> profile((size_t)T * 33, 0.0f), deletionMean(T, 0.0f);
+    std::vector<int> profileCounts((size_t)T * 33, 0);
+    std::vector<double> deletionSum(T, 0.0);
     for (int r = 0; r < depth; ++r)
       for (int t = 0; t < T; ++t) {
-        float& p = profile[(size_t)t * 33 + rows[(size_t)r * T + t]];
-        p = (float)((double)p + 1.0 / depth);
-        deletionMean[t] = (float)((double)deletionMean[t] + (M_PI / 2) * jsmath::atan((double)dels[(size_t)r * T + t] / 3) / depth);
+        profileCounts[(size_t)t * 33 + rows[(size_t)r * T + t]] += 1;
+        deletionSum[t] += (M_PI / 2) * jsmath::atan((double)dels[(size_t)r * T + t] / 3);
       }
+    std::vector<float> profile((size_t)T * 33, 0.0f), deletionMean(T, 0.0f);
+    for (int t = 0; t < T; ++t) {
+      for (int k = 0; k < 33; ++k) profile[(size_t)t * 33 + k] = (float)((double)profileCounts[(size_t)t * 33 + k] / depth);
+      deletionMean[t] = (float)(deletionSum[t] / depth);
+    }
     E.i("msa/rows", rows); E.t("msa/deletion", dels);
     E.m("meta/msa_depth", depth);
     E.t("profile", profile); E.t("deletion_mean", deletionMean);
@@ -457,7 +538,16 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   E.i("ref_space_uid", refSpaceUid); E.i("atom_to_token", atomToToken);
   // languageModelInput: one row a protein residue, each chain [BOS, residues, EOS] in chain order
   {
-    struct Row { int id, chain; };
+    auto ccdLmId = [&](const std::string& mon) {
+      static const std::map<std::string, int> MON_TO_ID = {
+          {"ALA", ESM_ID[2]},  {"ARG", ESM_ID[3]},  {"ASN", ESM_ID[4]},  {"ASP", ESM_ID[5]},  {"CYS", ESM_ID[6]},
+          {"GLN", ESM_ID[7]},  {"GLU", ESM_ID[8]},  {"GLY", ESM_ID[9]},  {"HIS", ESM_ID[10]}, {"ILE", ESM_ID[11]},
+          {"LEU", ESM_ID[12]}, {"LYS", ESM_ID[13]}, {"MET", ESM_ID[14]}, {"PHE", ESM_ID[15]}, {"PRO", ESM_ID[16]},
+          {"SER", ESM_ID[17]}, {"THR", ESM_ID[18]}, {"TRP", ESM_ID[19]}, {"TYR", ESM_ID[20]}, {"VAL", ESM_ID[21]}};
+      auto it = MON_TO_ID.find(mon);
+      return it == MON_TO_ID.end() ? 24 : it->second;
+    };
+    struct Row { int id, chain, resOrd; };
     std::vector<Row> rows;
     std::map<std::pair<int, int>, int> rowOfKey;
     std::vector<int> tokenToRow(T, -1);
@@ -466,7 +556,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       auto key = std::make_pair(asymId[t], b.residueIndex[t]);
       auto it = rowOfKey.find(key);
       int row;
-      if (it == rowOfKey.end()) { row = (int)rows.size(); rowOfKey[key] = row; rows.push_back({inputIds[t], asymId[t]}); }
+      if (it == rowOfKey.end()) { row = (int)rows.size(); rowOfKey[key] = row; rows.push_back({inputIds[t], asymId[t], b.residueIndex[t]}); }
       else row = it->second;
       tokenToRow[t] = row;
     }
@@ -477,11 +567,29 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       std::vector<int> positionOfRow(rows.size(), 0);
       int index = 0;
       for (int chain : chains) {
+        const int chainStart = (int)ids.size();
         ids.push_back(0); sequenceId.push_back(index);
-        for (size_t r = 0; r < rows.size(); ++r) {
-          if (rows[r].chain != chain) continue;
-          positionOfRow[r] = (int)ids.size();
-          ids.push_back(rows[r].id); sequenceId.push_back(index);
+        const bool hasCtx = haveJob && chain >= 0 && (size_t)chain < request.proteinContexts.size() &&
+                            request.proteinContexts[chain].present;
+        if (hasCtx) {
+          const auto& ctx = request.proteinContexts[chain];
+          for (const auto& mon : ctx.residues) {
+            ids.push_back(ccdLmId(mon));
+            sequenceId.push_back(index);
+          }
+          for (size_t r = 0; r < rows.size(); ++r) {
+            if (rows[r].chain != chain) continue;
+            const int ord = rows[r].resOrd - 1;
+            const int fullRow = chainStart + 1 + ctx.indices.at((size_t)ord);
+            ids[fullRow] = rows[r].id;
+            positionOfRow[r] = fullRow;
+          }
+        } else {
+          for (size_t r = 0; r < rows.size(); ++r) {
+            if (rows[r].chain != chain) continue;
+            positionOfRow[r] = (int)ids.size();
+            ids.push_back(rows[r].id); sequenceId.push_back(index);
+          }
         }
         ids.push_back(2); sequenceId.push_back(index);
         ++index;

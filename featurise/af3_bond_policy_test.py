@@ -487,24 +487,24 @@ class Af3BondPolicyTest(unittest.TestCase):
         job = dict(
             name='tmpl_eps', dialect='alphafold3', version=4, modelSeeds=[7],
             sequences=[{'protein': dict(
-                id='A', sequence='AA', unpairedMsa='', pairedMsa='',
+                id='A', sequence='AAAAA', unpairedMsa='', pairedMsa='',
                 templates=[dict(mmcif=tmpl_cif, queryIndices=[0, 1], templateIndices=[0, 1])],
             )}],
         )
-        af3 = struct.unpack('<12f', self.export(job, 'alphafold3')['template.0.unitVector'][1])
+        af3 = struct.unpack('<75f', self.export(job, 'alphafold3')['template.0.unitVector'][1])
         self.assertAlmostEqual(af3[3], 1.0, places=5)
-        ref = struct.unpack('<12f', self.export(job, 'opendde')['template.0.unitVector'][1])
+        ref = struct.unpack('<75f', self.export(job, 'opendde')['template.0.unitVector'][1])
         self.assertAlmostEqual(ref[3], 0.5, places=5)
-        self.assertEqual(struct.unpack('<12f', self.export(job, 'opendde_v2')['template.0.unitVector'][1]), ref)
+        self.assertEqual(struct.unpack('<75f', self.export(job, 'opendde_v2')['template.0.unitVector'][1]), ref)
         for family in ('protenix2', 'mol1'):
             with self.subTest(family=family):
                 feat = self.export(job, family)
                 idx = integers(feat, 'template.0.featuresIdx')
                 vals = struct.unpack(f'<{len(feat["template.0.featuresVal"][1]) // 4}f',
                                      feat['template.0.featuresVal'][1])
-                width = len(idx) // 4
+                width = len(idx) // 25
                 got = []
-                for pair in range(4):
+                for pair in range(25):
                     cols = {idx[pair * width + q]: vals[pair * width + q]
                             for q in range(width) if idx[pair * width + q] >= 0}
                     got.extend([cols.get(104, 0.0), cols.get(105, 0.0), cols.get(106, 0.0)])

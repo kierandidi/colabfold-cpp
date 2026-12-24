@@ -262,40 +262,60 @@ inline vector<Row> selectAltlocsClashAware(const vector<Row>& rows, const cif::B
       }
     }
   }
-  std::map<std::array<long, 3>, vector<size_t>> grid;
-  auto cellOf = [](const double* c) { return std::array<long, 3>{(long)std::floor(c[0] / 5), (long)std::floor(c[1] / 5), (long)std::floor(c[2] / 5)}; };
-  for (size_t k = 0; k < valid.size(); ++k) grid[cellOf(rows[valid[k].i].xyz)].push_back(k);
+  auto inGrid = [](const double* c) {
+    return std::fabs(c[0]) < 1e14 && std::fabs(c[1]) < 1e14 && std::fabs(c[2]) < 1e14;
+  };
+  std::map<std::array<int64_t, 3>, vector<size_t>> grid;
+  vector<size_t> farAtoms;
+  auto cellOf = [](const double* c) {
+    return std::array<int64_t, 3>{(int64_t)std::floor(c[0] / 5.0),
+                                  (int64_t)std::floor(c[1] / 5.0),
+                                  (int64_t)std::floor(c[2] / 5.0)};
+  };
+  for (size_t k = 0; k < valid.size(); ++k) {
+    const double* c = rows[valid[k].i].xyz;
+    if (inGrid(c)) grid[cellOf(c)].push_back(k);
+    else farAtoms.push_back(k);
+  }
   struct Clash { size_t gi; string li; size_t gj; string lj; };
   vector<Clash> clashList;
   std::set<string> seenClash, prefSeen;
   vector<std::pair<size_t, size_t>> prefs;
+  auto checkPair = [&](size_t k, size_t m) {
+    if (m <= k) return;
+    const Item& v = valid[k];
+    const Item& w = valid[m];
+    if (w.g == v.g) return;
+    const double* c = rows[v.i].xyz;
+    const double* d2 = rows[w.i].xyz;
+    const double d = lf::jsmath::hypot(c[0] - d2[0], c[1] - d2[1], c[2] - d2[2]);
+    if (d <= 1.5 && !bonded(v.i, w.i)) {
+      const string e1 = std::to_string(v.g) + "|" + v.letter + "|" + std::to_string(w.g) + "|" + w.letter;
+      const string e2 = std::to_string(w.g) + "|" + w.letter + "|" + std::to_string(v.g) + "|" + v.letter;
+      if (!seenClash.count(e1) && !seenClash.count(e2)) { seenClash.insert(e1); clashList.push_back({v.g, v.letter, w.g, w.letter}); }
+    }
+    if (d <= 5) {
+      const Group& gv = residues[v.g];
+      const Group& gw = residues[w.g];
+      const bool less = gv.chain < gw.chain || (gv.chain == gw.chain && gv.seq < gw.seq);
+      const size_t a = less ? v.g : w.g, c2 = less ? w.g : v.g;
+      const string pk = std::to_string(a) + "|" + std::to_string(c2);
+      if (!prefSeen.count(pk)) { prefSeen.insert(pk); prefs.push_back({a, c2}); }
+    }
+  };
   for (size_t k = 0; k < valid.size(); ++k) {
     const double* c = rows[valid[k].i].xyz;
+    if (!inGrid(c)) continue;
     const auto base = cellOf(c);
-    for (long dx = -1; dx <= 1; ++dx) for (long dy = -1; dy <= 1; ++dy) for (long dz = -1; dz <= 1; ++dz) {
+    for (int64_t dx = -1; dx <= 1; ++dx) for (int64_t dy = -1; dy <= 1; ++dy) for (int64_t dz = -1; dz <= 1; ++dz) {
       auto it = grid.find({base[0] + dx, base[1] + dy, base[2] + dz});
       if (it == grid.end()) continue;
-      for (size_t m : it->second) {
-        if (m <= k) continue;
-        const Item& v = valid[k];
-        const Item& w = valid[m];
-        if (w.g == v.g) continue;
-        const double* d2 = rows[w.i].xyz;
-        const double d = lf::jsmath::hypot(c[0] - d2[0], c[1] - d2[1], c[2] - d2[2]);
-        if (d <= 1.5 && !bonded(v.i, w.i)) {
-          const string e1 = std::to_string(v.g) + "|" + v.letter + "|" + std::to_string(w.g) + "|" + w.letter;
-          const string e2 = std::to_string(w.g) + "|" + w.letter + "|" + std::to_string(v.g) + "|" + v.letter;
-          if (!seenClash.count(e1) && !seenClash.count(e2)) { seenClash.insert(e1); clashList.push_back({v.g, v.letter, w.g, w.letter}); }
-        }
-        if (d <= 5) {
-          const Group& gv = residues[v.g];
-          const Group& gw = residues[w.g];
-          const bool less = gv.chain < gw.chain || (gv.chain == gw.chain && gv.seq < gw.seq);
-          const size_t a = less ? v.g : w.g, c2 = less ? w.g : v.g;
-          const string pk = std::to_string(a) + "|" + std::to_string(c2);
-          if (!prefSeen.count(pk)) { prefSeen.insert(pk); prefs.push_back({a, c2}); }
-        }
-      }
+      for (size_t m : it->second) checkPair(k, m);
+    }
+  }
+  for (size_t aIdx = 0; aIdx < farAtoms.size(); ++aIdx) {
+    for (size_t bIdx = aIdx + 1; bIdx < farAtoms.size(); ++bIdx) {
+      checkPair(farAtoms[aIdx], farAtoms[bIdx]);
     }
   }
   std::set<std::pair<size_t, size_t>> prefPairs;

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -48,7 +49,9 @@ struct Entries {
   void empty(const std::string& name) { list.push_back({'t', name, "", {}}); }   // [] -> a float32 entry of length 0
 
   void write(const std::string& dir) const {
-    if (system(("mkdir -p '" + dir + "'").c_str()) != 0) throw std::runtime_error("cannot create " + dir);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec || !std::filesystem::is_directory(dir, ec)) throw std::runtime_error("cannot create " + dir);
     // (a folder used before: its index goes first, or a failure below leaves it beside another job's bytes)
     if (remove((dir + "/model.idx").c_str()) != 0 && errno != ENOENT) throw std::runtime_error("cannot replace " + dir + "/model.idx");
     FILE* bin = fopen((dir + "/model.bin").c_str(), "wb");
@@ -117,6 +120,7 @@ inline void addBatch(Entries& e, const Batch& b, bool withBondMatrix = true) {
     if (withBondMatrix) e.t(p + "bondMatrix", b.bondMatrix);
     e.t(p + "bondOrderMatrix", b.bondOrderMatrix);
   }
+  if (!b.cyclicPeriod.empty()) e.i(p + "cyclicPeriod", b.cyclicPeriod);
   if (!b.declaredBondMatrix.empty()) e.t(p + "declaredBondMatrix", b.declaredBondMatrix);
   if (!b.contactConditioning.empty()) {
     e.t(p + "contactConditioning", b.contactConditioning); e.t(p + "contactThreshold", b.contactThreshold);

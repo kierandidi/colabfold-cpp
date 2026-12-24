@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "featurise.h"
+#include "chai_msa.h"
 #include "chai_pool.h"   // (chaiFasta: the a3m records; chaiTokenise in chai_msa.h is the same alphabet)
 
 namespace lf {
@@ -38,33 +39,29 @@ struct BoltzSeq { int key; std::vector<int> tokens, deletions; };
 // (maxSeqs: parse_csv's --max_msa_seqs - Boltz-2's 8,192, IntelliFold-2's run_intellifold.py 16,384)
 inline std::vector<BoltzSeq> boltzChainMsa(const std::string& paired, const std::string& unpaired, size_t maxSeqs = 8192) {
   auto P = chaiFasta(paired), U = chaiFasta(unpaired);
-  if (P.size() > 8192) P.resize(8192);
-  std::vector<std::pair<int, std::string>> csv;     // (key, sequence)
-  for (size_t i = 0; i < P.size(); ++i) {
-    bool gaps = true;
-    for (char c : P[i].second) if (c != '-') { gaps = false; break; }
-    if (!gaps) csv.push_back({(int)i, P[i].second});
-  }
-  const size_t havePaired = csv.size();
-  std::vector<std::string> un;
-  for (auto& r : U) un.push_back(r.second);
-  if (un.size() > 16384 - havePaired) un.resize(16384 - havePaired);
-  if (havePaired && !un.empty()) un.erase(un.begin());
-  for (auto& s : un) csv.push_back({-1, s});
   std::set<std::string> visited;
   std::vector<BoltzSeq> out;
-  for (auto& [key, raw] : csv) {
-    std::string line;
-    { size_t a = raw.find_first_not_of(" \t\r"), z = raw.find_last_not_of(" \t\r");
-      line = a == std::string::npos ? "" : raw.substr(a, z - a + 1); }
-    if (line.empty()) continue;
+  auto addRow = [&](int key, const std::string& raw) {
+    const size_t a = raw.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return;
+    const size_t z = raw.find_last_not_of(" \t\r\n");
+    const std::string line = raw.substr(a, z - a + 1);
+    bool hasAligned = false;
     std::string flat;
-    for (char c : line) if (c != '-') flat += (char)std::toupper((unsigned char)c);
-    if (!visited.insert(flat).second) continue;
-    ChaiRow row = chaiTokenise(line);
-    out.push_back({key, row.tokens, row.deletions});
-    if (out.size() >= maxSeqs) break;
-  }
+    flat.reserve(line.size());
+    for (unsigned char c : line) {
+      if (c >= 'A' && c <= 'Z') hasAligned = true;
+      if (c != '-') flat += (char)std::toupper(c);
+    }
+    if (!hasAligned || flat.empty()) return;
+    if (!visited.insert(flat).second) return;
+    ChaiRow row = chaiTokenise(line, -1, INT32_MAX);
+    out.push_back({key, std::move(row.tokens), std::move(row.deletions)});
+  };
+  for (size_t i = 0; i < P.size() && out.size() < maxSeqs; ++i) addRow((int)i, P[i].second);
+  const bool havePaired = !out.empty();
+  const size_t startU = (havePaired && !U.empty()) ? 1 : 0;
+  for (size_t i = startU; i < U.size() && out.size() < maxSeqs; ++i) addRow(-1, U[i].second);
   return out;
 }
 
@@ -175,10 +172,15 @@ inline bool applyBoltzMsa(Batch& b, const std::vector<std::vector<BoltzSeq>>& ms
       const int c = chainOf[t];
       if (c < 0) continue;
       const int rows = std::min(depth[c], R);
+      const int col = b.residueIndex[t] - 1;
       std::vector<double> counts(RESTYPES, 0.0); double del = 0;
       for (int r = 0; r < rows; ++r) {
         int v = b.msa[(size_t)r * T + t]; if (v >= 0 && v < RESTYPES) counts[v] += 1;
-        del += b.deletionMatrix[(size_t)r * T + t];
+        if (r > 0) {
+          const int s = pairing[r][c];
+          if (s >= 0 && msa[c] && col >= 0 && col < (int)(*msa[c])[s].deletions.size())
+            del += (*msa[c])[s].deletions[col];
+        }
       }
       for (int k = 0; k < RESTYPES; ++k) b.profile[(size_t)t * RESTYPES + k] = (float)(counts[k] / rows);
       b.deletionMean[t] = (float)(del / rows);

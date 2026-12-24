@@ -169,6 +169,10 @@ inline void resolveJson(Json& job, const fs::path& source, const std::string& mo
     if (!entry.isObject() || entry.o.size() != 1) throw std::runtime_error("Each sequence names exactly one chain kind");
     auto& [kind, body] = entry.o[0];
     if (!body.isObject()) throw std::runtime_error("Chain body must be an object");
+    if (const auto* cp = body.get("copies")) {
+      const int n = integer(*cp, "copies", 1);
+      if (n > 10000) throw std::runtime_error("copies must be between 1 and 10000");
+    }
     auto id = body.get("id");
     if (!id) throw std::runtime_error("Native folding requests require explicit chain IDs (AlphaFold 3 JSON dialect)");
     std::vector<Json> copies = id->isArray() ? id->a : std::vector<Json>{*id};
@@ -517,6 +521,8 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   // structural topology. Metal coordination is refused by resolveJson below.
   Json pairs = array(), orders = array(), types = array();
   const auto model = args.option("family", "alphafold3");
+  Json ligandSites = array();
+  std::set<int> doubleLinkedLigands;
   std::set<std::pair<int, int>> residuePairs;
   std::vector<int> position(residues.size());
   for (const auto& [chain, rs] : chainResidues)
@@ -524,6 +530,8 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   for (const auto& b : bonds) {
     int l = atomResidue[b.u], r = atomResidue[b.v];
     if (l == r || l < 0 || r < 0) continue;  // within a residue, or to a dropped water
+    if (b.type == rfd4p::tables::BT_DOUBLE && !af2(model) && !ef2(model) && model != "bioemu2" && familyBase(model) == "alphafold3")
+      for (int index : {l, r}) if (residues[index].kind == "ligand") doubleLinkedLigands.insert(index);
     if (annotatedPolicy(model).singleInterResidue && b.type != rfd4p::tables::BT_ANY && b.type != rfd4p::tables::BT_SINGLE)
       throw std::runtime_error(model + " supports only single inter-residue bonds");
     // These families retain standard proteins as one token per residue.
@@ -542,6 +550,13 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     pairs.a.push_back(pair);
     orders.a.push_back(value(b.type == 1 ? "sing" : b.type == 2 ? "doub" : b.type == 3 ? "trip" : "?"));
     types.a.push_back(value(b.type == rfd4p::tables::BT_COORDINATION ? "metalc" : "covale"));
+  }
+  for (int index : doubleLinkedLigands) {
+    const auto& residue = residues[index];
+    Json names = array(), row = array();
+    for (int atom : residue.atoms) names.a.push_back(value(atoms.atomName[atom]));
+    row.a = {value(residue.chain), number(position[index]), std::move(names)};
+    ligandSites.a.push_back(std::move(row));
   }
   Json sequences = array(), numbering = object(), modelNumbers = object();
   Json byChain = control.get("chains") ? *control.get("chains") : object();
@@ -609,6 +624,102 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   for (const auto& [chain, groups] : frames) if (groups.size() > 1)
     throw std::runtime_error("Chain " + chain + " has multiple independent coordinate frames");
 
+  const bool isEf2 = ef2(model);
+  std::map<std::string, std::string> chainEntityLabel;
+  std::map<std::string, std::vector<std::string>> entityPolySeq;
+  Json atomSiteCharges = array();
+  auto parseStrictInt = [](const std::string& raw, const std::string& where, int lo, int hi) -> int {
+    const std::string s = trimWs(raw);
+    if (s.empty()) throw std::runtime_error(where + ": empty integer");
+    size_t pos = (s[0] == '+' || s[0] == '-') ? 1 : 0;
+    if (pos == s.size()) throw std::runtime_error(where + ": malformed integer \"" + raw + "\"");
+    for (size_t i = pos; i < s.size(); ++i)
+      if (s[i] < '0' || s[i] > '9') throw std::runtime_error(where + ": malformed integer \"" + raw + "\"");
+    long long v = 0;
+    try { v = std::stoll(s); } catch (...) { throw std::runtime_error(where + ": integer out of range \"" + raw + "\""); }
+    if (v < lo || v > hi) throw std::runtime_error(where + ": integer " + s + " out of range [" + std::to_string(lo) + ", " + std::to_string(hi) + "]");
+    return (int)v;
+  };
+  if (isEf2) {
+    std::map<std::string, std::string> structAsymEntity;
+    if (block.count("struct_asym")) {
+      const auto& sa = block.at("struct_asym");
+      if (sa.count("id") && sa.count("entity_id")) {
+        const size_t nRows = std::min(sa.at("id").size(), sa.at("entity_id").size());
+        for (size_t row = 0; row < nRows; ++row) {
+          const std::string cid = trimWs(sa.at("id")[row]);
+          const std::string eid = trimWs(sa.at("entity_id")[row]);
+          if (absent(cid) || absent(eid)) continue;
+          auto it = structAsymEntity.find(cid);
+          if (it != structAsymEntity.end() && it->second != eid)
+            throw std::runtime_error("Conflicting _struct_asym.entity_id for chain " + cid);
+          structAsymEntity[cid] = eid;
+        }
+      }
+    }
+    size_t labeledChains = 0;
+    for (const auto& chain : chainOrder) {
+      std::string label;
+      bool sawMissing = false;
+      for (int resIdx : chainResidues.at(chain)) {
+        for (int atom : residues[resIdx].atoms) {
+          const std::string raw = trimWs(at(block.at("atom_site"), "label_entity_id", atoms.selected[atom]));
+          if (absent(raw)) sawMissing = true;
+          else if (label.empty()) label = raw;
+          else if (label != raw)
+            throw std::runtime_error("Inconsistent _atom_site.label_entity_id within chain " + chain);
+        }
+      }
+      if (sawMissing && !label.empty())
+        throw std::runtime_error("Partially missing _atom_site.label_entity_id within chain " + chain);
+      if (auto it = structAsymEntity.find(chain); it != structAsymEntity.end()) {
+        if (!label.empty() && label != it->second)
+          throw std::runtime_error("Conflicting _atom_site.label_entity_id and _struct_asym.entity_id for chain " + chain);
+        if (label.empty()) label = it->second;
+      }
+      if (!label.empty()) { chainEntityLabel[chain] = label; ++labeledChains; }
+    }
+    if (labeledChains > 0 && labeledChains < chainOrder.size())
+      throw std::runtime_error("Incomplete source entity labels across CIF chains");
+    if (block.count("entity_poly_seq")) {
+      std::set<std::string> proteinEntities;
+      for (const auto& chain : chainOrder)
+        if (residues[chainResidues.at(chain)[0]].kind == "protein" && chainEntityLabel.count(chain))
+          proteinEntities.insert(chainEntityLabel.at(chain));
+      if (!proteinEntities.empty()) {
+        const auto& eps = block.at("entity_poly_seq");
+        if (!eps.count("entity_id") || !eps.count("num") || !eps.count("mon_id"))
+          throw std::runtime_error("_entity_poly_seq requires entity_id, num, and mon_id columns");
+        const size_t nRows = eps.at("entity_id").size();
+        if (eps.at("num").size() != nRows || eps.at("mon_id").size() != nRows)
+          throw std::runtime_error("_entity_poly_seq column lengths disagree");
+        std::map<std::string, std::map<int, std::string>> byEntity;
+        for (size_t row = 0; row < nRows; ++row) {
+          const std::string eid = trimWs(eps.at("entity_id")[row]);
+          if (!proteinEntities.count(eid)) continue;
+          const int num = parseStrictInt(eps.at("num")[row], "_entity_poly_seq.num for entity " + eid, 1, 1000000);
+          const std::string mon = upper(trimWs(eps.at("mon_id")[row]));
+          if (absent(mon)) throw std::runtime_error("_entity_poly_seq missing mon_id at entity " + eid + " position " + std::to_string(num));
+          auto& posMap = byEntity[eid];
+          if (posMap.count(num))
+            throw std::runtime_error("Duplicate _entity_poly_seq position " + std::to_string(num) + " for entity " + eid);
+          posMap.emplace(num, mon);
+        }
+        for (const auto& [eid, posMap] : byEntity) {
+          std::vector<std::string> seq;
+          seq.reserve(posMap.size());
+          int expect = 1;
+          for (const auto& [num, mon] : posMap) {
+            if (num != expect++)
+              throw std::runtime_error("Noncontiguous _entity_poly_seq numbering for entity " + eid);
+            seq.push_back(mon);
+          }
+          entityPolySeq.emplace(eid, std::move(seq));
+        }
+      }
+    }
+  }
+
   for (const auto& chain : chainOrder) {
     const auto& rs = chainResidues.at(chain);
     const auto kind = residues[rs[0]].kind;
@@ -616,21 +727,59 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     field(body, "id") = value(chain);
     std::string sequence;
     int modelIndex = 1;
+    const bool hasPolyContext = isEf2 && kind == "protein" && chainEntityLabel.count(chain) &&
+                                entityPolySeq.count(chainEntityLabel.at(chain));
+    Json ctxIndices = array();
+    int prevCtxIdx = -1;
+    const bool hasFormalCharge = isEf2 && block.at("atom_site").count("pdbx_formal_charge");
     for (size_t p = 0; p < rs.size(); ++p) {
       const auto& r = residues[rs[p]];
       if (r.kind != kind) throw std::runtime_error("Mixed polymer kinds within chain " + chain);
       numbers.a.push_back(number(r.author));
-      if (p) {
-        const auto& prev = residues[rs[p-1]];
-        bool linked = false;
-        const std::string tail = kind == "protein" ? "C" : "O3'", head = kind == "protein" ? "N" : "P";
-        for (const auto& b : bonds) if (b.type == 1) {
-          auto match = [&](int l, int rr) { return atomResidue[l] == rs[p-1] && atomResidue[rr] == rs[p] && atoms.atomName[l] == tail && atoms.atomName[rr] == head; };
-          linked |= match(b.u, b.v) || match(b.v, b.u);
+      if (hasPolyContext) {
+        const auto& full = entityPolySeq.at(chainEntityLabel.at(chain));
+        int labelNum = -1;
+        for (int atom : r.atoms) {
+          const std::string rawSeq = trimWs(at(block.at("atom_site"), "label_seq_id", atoms.selected[atom]));
+          if (absent(rawSeq)) throw std::runtime_error("Missing _atom_site.label_seq_id in protein chain " + chain);
+          const int cur = parseStrictInt(rawSeq, "_atom_site.label_seq_id in chain " + chain, 1, (int)full.size());
+          if (labelNum < 0) labelNum = cur;
+          else if (labelNum != cur)
+            throw std::runtime_error("Inconsistent _atom_site.label_seq_id within residue in chain " + chain);
         }
-        modelIndex += linked ? 1 : std::max(1, r.label - prev.label);
+        const int idx = labelNum - 1;
+        if (idx <= prevCtxIdx)
+          throw std::runtime_error("Non-increasing _atom_site.label_seq_id in protein chain " + chain);
+        if (full[idx] != upper(r.code))
+          throw std::runtime_error("Chain " + chain + " residue " + std::to_string(labelNum) + " (" + r.code +
+                                   ") conflicts with _entity_poly_seq (" + full[idx] + ")");
+        prevCtxIdx = idx;
+        ctxIndices.a.push_back(number(idx));
+        models.a.push_back(number(labelNum));
+      } else {
+        if (p) {
+          const auto& prev = residues[rs[p-1]];
+          bool linked = false;
+          const std::string tail = kind == "protein" ? "C" : "O3'", head = kind == "protein" ? "N" : "P";
+          for (const auto& b : bonds) if (b.type == 1) {
+            auto match = [&](int l, int rr) { return atomResidue[l] == rs[p-1] && atomResidue[rr] == rs[p] && atoms.atomName[l] == tail && atoms.atomName[rr] == head; };
+            linked |= match(b.u, b.v) || match(b.v, b.u);
+          }
+          modelIndex += linked ? 1 : std::max(1, r.label - prev.label);
+        }
+        models.a.push_back(number(modelIndex));
       }
-      models.a.push_back(number(modelIndex));
+      if (hasFormalCharge) {
+        for (int atom : r.atoms) {
+          const std::string rawQ = trimWs(at(block.at("atom_site"), "pdbx_formal_charge", atoms.selected[atom]));
+          if (!absent(rawQ)) {
+            const int q = parseStrictInt(rawQ, "pdbx_formal_charge " + chain + ":" + std::to_string(p + 1) + ":" + atoms.atomName[atom], -16, 16);
+            Json row = array();
+            row.a = {value(chain), number(p + 1), value(atoms.atomName[atom]), number(q)};
+            atomSiteCharges.a.push_back(std::move(row));
+          }
+        }
+      }
       if (kind == "ligand") { codes.a.push_back(value(r.code)); continue; }
       char letter = 'X';
       bool modified = true;
@@ -666,7 +815,24 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
       field(body, "sequence") = value(sequence);
       field(body, "modifications") = modifications;
       if (kind != "dna") field(body, "unpairedMsa") = value("");
-      if (kind == "protein") { field(body, "pairedMsa") = value(""); field(body, "templates") = array(); }
+      if (kind == "protein") {
+        field(body, "pairedMsa") = value(""); field(body, "templates") = array();
+        if (hasPolyContext) {
+          const auto& full = entityPolySeq.at(chainEntityLabel.at(chain));
+          std::vector<char> obs(full.size(), 0);
+          for (const auto& idxV : ctxIndices.a) obs[(size_t)idxV.n] = 1;
+          Json resArr = array();
+          for (size_t j = 0; j < full.size(); ++j) {
+            if (!obs[j] && full[j] == "UNK")
+              throw std::runtime_error("Unobserved unknown residue UNK in _entity_poly_seq for chain " + chain);
+            resArr.a.push_back(value(full[j]));
+          }
+          Json ctx = object();
+          field(ctx, "residues") = std::move(resArr);
+          field(ctx, "indices") = std::move(ctxIndices);
+          field(body, "proteinContext") = std::move(ctx);
+        }
+      }
       field(numbering, chain) = numbers; field(modelNumbers, chain) = models;
     }
     if (frames.count(chain)) {
@@ -734,6 +900,13 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   field(job, "residueNumbering") = numbering; field(job, "modelResidueNumbering") = modelNumbers;
   field(job, "bondedAtomPairs") = pairs; field(job, "bondedAtomTypes") = types; field(job, "bondedAtomOrders") = orders;
   field(job, "_bondsAreTopology") = boolean(true);
+  if (!ligandSites.a.empty()) field(job, "_observedLigandAtoms") = std::move(ligandSites);
+  if (isEf2 && !chainEntityLabel.empty()) {
+    Json ebc = object();
+    for (const auto& chain : chainOrder) field(ebc, chain) = value(chainEntityLabel.at(chain));
+    field(job, "entityByChain") = std::move(ebc);
+  }
+  if (isEf2 && !atomSiteCharges.a.empty()) field(job, "atomSiteCharges") = std::move(atomSiteCharges);
   if (!userCcd.empty()) field(job, "userCCD") = value(userCcd);
   for (const auto* key : {"name", "modelSeeds", "constraints", "crosslinks", "helicoContacts"})
     if (const auto* v = control.get(key)) field(job, key) = *v;
