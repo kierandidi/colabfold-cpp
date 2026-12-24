@@ -77,9 +77,9 @@ int main(int argc, char** argv) {
       double xm[9] = {0.0, 0.0, 0.0, nan, 0.0, 0.0, 1.0, 0.0, 0.0};
       std::vector<int> eligm = {1, 1, 1};
       pairs.clear();
-      bool nanThrew = false;
-      try { be2steer::nearPairs(xm, eligm, 3, 10.0, pairs); } catch (const std::exception&) { nanThrew = true; }
-      if (!nanThrew) return 4;
+      bool threwNan = false;
+      try { be2steer::nearPairs(xm, eligm, 3, 10.0, pairs); } catch (const std::runtime_error&) { threwNan = true; }
+      if (!threwNan) return 4;
       const double e = be2steer::Param::exponential(1.0, 5.0, 1e-20).at(0.5);
       if (!std::isfinite(e) || std::fabs(e - 3.0) > 1e-6) return 5;
       const double eExact = be2steer::Param::exponential(1.0, 9.0, 1.021651247531981).at(0.5);
@@ -159,8 +159,17 @@ int main(int argc, char** argv) {
         auto b = lf::featuriseProtein("CC", o);
         const int c1 = 2, sg1 = 3, n2 = 4, sg2 = 7;
         if (b.bondMatrix[(size_t)sg1 * b.tokens + sg2] != 1) return 3;
-        // Mode 1 (RF3) keeps both SG-SG and C-N; mode 3 (ESMFold2, #87) lets declared links supply endpoints.
-        if (b.bondMatrix[(size_t)c1 * b.tokens + n2] != (modeVal == 1 ? 1 : 0)) return 4;
+        // RF3 (mode 1) keeps the peptide bond alongside SG-SG; ESMFold2 (mode 3) lets a declared link supply its own endpoints.
+        const int wantPeptide = modeVal == 1 ? 1 : 0;
+        if (b.bondMatrix[(size_t)c1 * b.tokens + n2] != wantPeptide) return 4;
+      }
+      {
+        lf::FeaturiseOptions o;
+        o.atomizedBackboneBonds = 3;
+        o.modifications = {{0, 1, cys}, {0, 2, cys}};
+        auto b = lf::featuriseProtein("CC", o);
+        const int c1 = 2, n2 = 4;
+        if (b.bondMatrix[(size_t)c1 * b.tokens + n2] != 1) return 7;
       }
       lf::Component noC;
       noC.code = "NOC"; noC.parent = "ALA"; noC.oneLetter = "A"; noC.type = "L-PEPTIDE LINKING";

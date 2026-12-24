@@ -693,6 +693,55 @@ _atom_site.pdbx_formal_charge
                      '.cif', model='esmfold2', error='Conflicting _atom_site.label_entity_id')
         self.prepare(cropped_cif.replace('1 0 +1', '1 0 1.5'),
                      '.cif', model='esmfold2', error='malformed integer')
+        # Cropped homomer CIF with _folding_input.chains[].proteinContext (distinct cropped label_entity_id
+        # values on Z and B must be reconciled via full proteinContext.residues, alongside an uncropped chain H).
+        ctrl_json = json.dumps({'chains': {
+            'Z': {'proteinContext': {'residues': ['CYS', 'ASP', 'GLU'], 'indices': [0, 2]}},
+            'B': {'proteinContext': {'residues': ['CYS', 'ASP', 'GLU'], 'indices': [1]}},
+        }})
+        ctrl_cif = (
+            'data_ctrl_crop\n'
+            '_folding_input.version 1\n'
+            '_folding_input.mode controls\n'
+            f'_folding_input.json \'{ctrl_json}\'\n'
+            'loop_\n'
+            '_entity_poly_seq.entity_id\n_entity_poly_seq.num\n_entity_poly_seq.mon_id\n'
+            '1 1 ALA\n'
+            '2 10 CYS\n'
+            '2 12 GLU\n'
+            '3 20 ASP\n'
+            'loop_\n'
+            '_atom_site.id\n_atom_site.group_PDB\n_atom_site.type_symbol\n'
+            '_atom_site.label_atom_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n'
+            '_atom_site.label_entity_id\n_atom_site.label_seq_id\n_atom_site.auth_seq_id\n'
+            '_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n'
+            '_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n'
+            '1 ATOM C CA ALA H 1 1 1 0 0 0 1 0\n'
+            '2 ATOM C CA CYS Z 2 1 10 10 0 0 1 0\n'
+            '3 ATOM C CA GLU Z 2 2 12 20 0 0 1 0\n'
+            '4 ATOM C CA ASP B 3 1 20 30 0 0 1 0\n'
+            '#\n'
+        )
+        ctrl_job = self.prepare(ctrl_cif, '.cif', model='esmfold2')
+        self.assertNotIn('entityByChain', ctrl_job)
+        self.assertEqual(ctrl_job['modelResidueNumbering'], {'H': [1], 'Z': [1, 3], 'B': [2]})
+        src2 = self.root / 'ef2_ctrl_crop.json'
+        src2.write_text(json.dumps(ctrl_job))
+        out2 = self.root / 'ef2_ctrl_crop_out'
+        res2 = subprocess.run([str(BINARY), 'ef2-featurise', str(out2), '--annotated-topology', f'--job={src2}'],
+                              capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        blob2 = (out2 / 'model.bin').read_bytes()
+        fields2 = {}
+        for line in (out2 / 'model.idx').read_text().splitlines():
+            kind, key, *parts = line.split()
+            if kind in ('i', 't'):
+                offset, count = map(int, parts)
+                fields2[key] = struct.unpack_from('<' + ('i' if kind == 'i' else 'f') * count, blob2, 4 * offset)
+        self.assertEqual(list(fields2['entity_id']), [0, 1, 1, 1])
+        self.assertEqual(list(fields2['sym_id']), [0, 0, 0, 1])
+        self.assertEqual(list(fields2['residue_index']), [0, 0, 2, 1])
+        self.assertEqual(list(fields2['lm/token_to_row']), [1, 4, 6, 10])
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

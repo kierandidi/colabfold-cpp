@@ -684,8 +684,11 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     if (block.count("entity_poly_seq")) {
       std::set<std::string> proteinEntities;
       for (const auto& chain : chainOrder)
-        if (residues[chainResidues.at(chain)[0]].kind == "protein" && chainEntityLabel.count(chain))
-          proteinEntities.insert(chainEntityLabel.at(chain));
+        if (residues[chainResidues.at(chain)[0]].kind == "protein" && chainEntityLabel.count(chain)) {
+          const auto* cf = byChain.get(chain);
+          if (!(cf && cf->get("proteinContext") != nullptr))
+            proteinEntities.insert(chainEntityLabel.at(chain));
+        }
       if (!proteinEntities.empty()) {
         const auto& eps = block.at("entity_poly_seq");
         if (!eps.count("entity_id") || !eps.count("num") || !eps.count("mon_id"))
@@ -720,6 +723,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     }
   }
 
+  bool anyExplicitContext = false;
   for (const auto& chain : chainOrder) {
     const auto& rs = chainResidues.at(chain);
     const auto kind = residues[rs[0]].kind;
@@ -727,7 +731,10 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     field(body, "id") = value(chain);
     std::string sequence;
     int modelIndex = 1;
-    const bool hasPolyContext = isEf2 && kind == "protein" && chainEntityLabel.count(chain) &&
+    const auto* chainFields = byChain.get(chain);
+    const bool hasExplicitContext = chainFields && chainFields->get("proteinContext") != nullptr;
+    anyExplicitContext |= hasExplicitContext;
+    const bool hasPolyContext = isEf2 && kind == "protein" && !hasExplicitContext && chainEntityLabel.count(chain) &&
                                 entityPolySeq.count(chainEntityLabel.at(chain));
     Json ctxIndices = array();
     int prevCtxIdx = -1;
@@ -877,7 +884,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
     if (const auto* fields = byChain.get(chain)) {
       std::set<std::string> allowed{"description"};
       if (kind == "protein" || kind == "rna") { allowed.insert("unpairedMsa"); allowed.insert("unpairedMsaPath"); }
-      if (kind == "protein") { allowed.insert("pairedMsa"); allowed.insert("pairedMsaPath"); allowed.insert("templates"); }
+      if (kind == "protein") { allowed.insert("pairedMsa"); allowed.insert("pairedMsaPath"); allowed.insert("templates"); allowed.insert("proteinContext"); }
       keys(*fields, allowed, "folding_input chain " + chain);
       for (const auto& [key, v] : fields->o) {
         if ((key == "unpairedMsa" || key == "unpairedMsaPath") && block.count("msa_paths_by_chain_id") && block.at("msa_paths_by_chain_id").count(chain))
@@ -885,6 +892,14 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
         if (key == "templates" && frames.count(chain) && v.isArray()) {
           auto& list = field(body, key); list.a.insert(list.a.end(), v.a.begin(), v.a.end());
         } else field(body, key) = v;
+        if (isEf2 && key == "proteinContext" && v.isObject()) {
+          if (const auto* idxJ = v.get("indices"); idxJ && idxJ->isArray()) {
+            Json ctxModels = array();
+            for (const auto& iv : idxJ->a)
+              if (iv.isNumber()) ctxModels.a.push_back(number(iv.n + 1));
+            if (ctxModels.a.size() == rs.size()) field(modelNumbers, chain) = std::move(ctxModels);
+          }
+        }
         if (key == "unpairedMsaPath") erase(body, "unpairedMsa");
         if (key == "pairedMsaPath") erase(body, "pairedMsa");
       }
@@ -901,7 +916,7 @@ inline Prepared structural(const Block& block, const Json& control, const Args& 
   field(job, "bondedAtomPairs") = pairs; field(job, "bondedAtomTypes") = types; field(job, "bondedAtomOrders") = orders;
   field(job, "_bondsAreTopology") = boolean(true);
   if (!ligandSites.a.empty()) field(job, "_observedLigandAtoms") = std::move(ligandSites);
-  if (isEf2 && !chainEntityLabel.empty()) {
+  if (isEf2 && !anyExplicitContext && !chainEntityLabel.empty()) {
     Json ebc = object();
     for (const auto& chain : chainOrder) field(ebc, chain) = value(chainEntityLabel.at(chain));
     field(job, "entityByChain") = std::move(ebc);
