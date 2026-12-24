@@ -318,6 +318,17 @@ class AnnotationTransportTest(unittest.TestCase):
                                 error='Annotated source atom is absent')
                 self.assertEqual({p.name: p.read_bytes() for p in self.root.glob('prediction*')}, before)
 
+    def test_zero_body_system_annotation_round_trips(self):
+        source = self.annotated()
+        source['_annotation_polymer-sequence_0_system.val0'] = ['{"X":{"res_names":["ALA","GLY"]}}']
+        self.prepare(source)
+        self.prediction()
+        self.run_native('finalize-output', f'--input={self.native / "job.json"}',
+                        f'--out={self.output}', '--family=af2_ptm')
+        actual = fields(self.output.read_text())
+        self.assertEqual(actual['_annotation_polymer-sequence_0_system.val0'],
+                         ['{"X":{"res_names":["ALA","GLY"]}}'])
+
 
 if __name__ == '__main__':
     unittest.main()
