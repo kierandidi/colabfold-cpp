@@ -542,7 +542,8 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
         val = std::to_string(mapping[index]);
       }
     }
-    if (!indexed) throw std::runtime_error("Annotation category has no atom indices: " + name);
+    const bool systemAnnotation = name.size() > 9 && name.compare(name.size() - 9, 9, "_0_system") == 0;
+    if (!indexed && !systemAnnotation) throw std::runtime_error("Annotation category has no atom indices: " + name);
     predicted[name] = std::move(restored);
   }
 }

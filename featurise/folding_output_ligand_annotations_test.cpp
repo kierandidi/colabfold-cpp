@@ -51,6 +51,20 @@ int main() {
     auto missing = sugars(1, 2);
     missing["atom_site"]["label_atom_id"][0] = "C4";
     reject(source(2, 3), missing);
-    std::cout << "Repeated ligand annotation transport passed\n";
+
+    // System-level (rank-0) annotations carry no atom indices and must travel verbatim;
+    // non-system unindexed annotation categories must still be rejected.
+    auto withSystem = source(2, 3);
+    withSystem["annotation_polymer-sequence_0_system"] = {{"val", {R"({"A":{"res_names":["ALA"],"residue_map":[[1,"",1]]}})"}}};
+    auto sysOut = sugars(3, 2);
+    restoreAnnotations(sysOut, withSystem, job);
+    if (!sysOut.count("annotation_polymer-sequence_0_system") ||
+        at(sysOut.at("annotation_polymer-sequence_0_system"), "val", 0) !=
+            at(withSystem.at("annotation_polymer-sequence_0_system"), "val", 0))
+      throw std::runtime_error("System-level _0_system annotation was not preserved");
+    auto badUnindexed = source(2, 3);
+    badUnindexed["annotation_bogus_1_atom"] = {{"val", {"1"}}};
+    reject(badUnindexed, sugars(2, 3));
+    std::cout << "Repeated ligand and system annotation transport passed\n";
   } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

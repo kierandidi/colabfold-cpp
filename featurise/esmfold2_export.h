@@ -250,6 +250,25 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   auto zeroBase = [](const std::vector<int>& v) { std::vector<int> o(v.size()); for (size_t i = 0; i < v.size(); ++i) o[i] = v[i] - 1; return o; };
   std::vector<int> residueIndex = zeroBase(numberedResidues(b, numbering.model)), tokenIndex = zeroBase(b.tokenIndex), asymId = zeroBase(b.asymId),
                    entityId = zeroBase(b.entityId), symId = zeroBase(b.symId);
+  if (haveJob && !request.proteinContexts.empty()) {
+    const size_t nChains = out.chainIds.size();
+    using ChainKey = std::pair<std::string, std::vector<std::string>>;
+    std::map<ChainKey, int> groups;
+    std::vector<int> copies, chainEntity(nChains, 0), chainSym(nChains, 0);
+    for (size_t c = 0; c < nChains; ++c) {
+      ChainKey key = c < request.chains.size()
+          ? ChainKey{"P:" + request.chainKinds[c], fullPolymerCcdResidues(request, c)}
+          : ChainKey{"L", {ligandSignature(request.ligands[c - request.chains.size()])}};
+      auto [it, inserted] = groups.emplace(std::move(key), (int)groups.size());
+      if (inserted) copies.push_back(0);
+      chainEntity[c] = it->second;
+      chainSym[c] = copies[it->second]++;
+    }
+    for (int t = 0; t < T; ++t) {
+      entityId[t] = chainEntity.at((size_t)asymId[t]);
+      symId[t] = chainSym.at((size_t)asymId[t]);
+    }
+  }
   Entries& E = out.entries;
   E.i("residue_index", residueIndex); E.i("token_index", tokenIndex); E.i("asym_id", asymId);
   E.i("entity_id", entityId); E.i("sym_id", symId); E.i("mol_type", molType);
