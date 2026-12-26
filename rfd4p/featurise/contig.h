@@ -742,12 +742,26 @@ inline Applied applyContig(const atoms::AtomArray& in, const string& contigStr) 
     pending.clear();
   }
 
-  // Restore input bonds whose two endpoints landed in different preserved slices or chains.
+  // Restore input bonds whose two endpoints landed in different preserved slices or chains,
+  // excluding polymer backbone links (e.g. C-N or O3'-P) between residues that are no longer
+  // consecutive neighbours in the assembled chain order.
   if (!in.bonds.empty() && !originalAtomIdx.empty()) {
     std::map<int, vector<int>> srcToDst;
     for (size_t dst = 0; dst < originalAtomIdx.size(); ++dst) {
       if (originalAtomIdx[dst] >= 0) srcToDst[originalAtomIdx[dst]].push_back((int)dst);
     }
+    const vector<int> rb = cif::residueSegments(assembled.site);
+    vector<int> atomToRes(assembled.n(), -1);
+    for (size_t r = 0; r + 1 < rb.size(); ++r) {
+      for (int i = rb[r]; i < rb[r + 1]; ++i) atomToRes[i] = (int)r;
+    }
+    auto isBackboneLink = [&](int aIdx, int bIdx) {
+      const auto pa = cif::polymerizationAtoms(assembled.site.resName[aIdx], assembled.site.chainType[aIdx]);
+      const auto pb = cif::polymerizationAtoms(assembled.site.resName[bIdx], assembled.site.chainType[bIdx]);
+      return !pa.first.empty() && !pb.second.empty() &&
+             assembled.site.atomName[aIdx] == pa.first &&
+             assembled.site.atomName[bIdx] == pb.second;
+    };
     std::set<std::pair<int, int>> existing;
     for (const cif::Bond& b : assembled.bonds)
       existing.insert({std::min(b.u, b.v), std::max(b.u, b.v)});
@@ -756,9 +770,16 @@ inline Applied applyContig(const atoms::AtomArray& in, const string& contigStr) 
       auto iu = srcToDst.find(b.u), iv = srcToDst.find(b.v);
       if (iu == srcToDst.end() || iv == srcToDst.end()) continue;
       if (iu->second.size() != 1 || iv->second.size() != 1) continue;
-      const int u = std::min(iu->second[0], iv->second[0]);
-      const int v = std::max(iu->second[0], iv->second[0]);
-      if (u != v && existing.insert({u, v}).second) {
+      const int du = iu->second[0], dv = iv->second[0];
+      if (du == dv) continue;
+      const int ru = atomToRes[du], rv = atomToRes[dv];
+      if (ru != rv) {
+        const bool sameChain = assembled.site.chainId[du] == assembled.site.chainId[dv];
+        if (isBackboneLink(du, dv) && !(sameChain && rv == ru + 1)) continue;
+        if (isBackboneLink(dv, du) && !(sameChain && ru == rv + 1)) continue;
+      }
+      const int u = std::min(du, dv), v = std::max(du, dv);
+      if (existing.insert({u, v}).second) {
         assembled.bonds.push_back({u, v, b.type});
         added = true;
       }
