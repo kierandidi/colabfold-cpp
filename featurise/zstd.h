@@ -93,8 +93,8 @@ inline std::string decompress(const std::string& in, const char* what = "input",
   auto appendBounded = [&](size_t n) {
     if (n > maxBytes || out.size() > maxBytes - n) {
       release(ds);
-      fprintf(stderr, "%s: zstd: decompressed size exceeds limit (%zu bytes)\n", what, maxBytes);
-      exit(1);
+      throw std::runtime_error(std::string(what) + ": zstd: decompressed size exceeds limit (" +
+                               std::to_string(maxBytes) + " bytes)");
     }
     out.append(buf.data(), n);
   };

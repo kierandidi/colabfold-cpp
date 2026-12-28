@@ -63,7 +63,7 @@ inline void rigidAlign(float* x, const float* target, const float* w, int n,
   }
   if (hScale > 0) {
     double invH = 1.0 / hScale;
-    for (int k = 0; k < 9; ++k) h[k] *= invH;
+    if (std::isfinite(invH)) for (int k = 0; k < 9; ++k) h[k] *= invH;
   }
   // SVD of h through the eigendecomposition of h^T h
   double m[9], v[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -290,7 +290,7 @@ rigidAlignK(TX* __restrict__ xAll, const TT* __restrict__ targetAll, const float
     }
     if (hScale > 0) {
       double invH = 1.0 / hScale;
-      for (int i = 0; i < 9; ++i) h[i] *= invH;
+      if (isfinite(invH)) for (int i = 0; i < 9; ++i) h[i] *= invH;
     }
     double* m = sRed[0];
     double* v = sRed[1];

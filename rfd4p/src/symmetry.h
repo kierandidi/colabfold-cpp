@@ -74,7 +74,6 @@ inline std::vector<uint8_t> conjugatedBonds(const std::vector<std::string>& elem
                                             std::vector<int> charge, const std::vector<Bond>& bonds) {
   const int n = (int)element.size();
   if ((int)charge.size() != n) throw std::invalid_argument("conjugatedBonds: charge size mismatch");
-  for (int& q : charge) q = std::clamp(q, -16, 16);
   std::vector<double> contrib(bonds.size());
   for (size_t k = 0; k < bonds.size(); ++k) {
     if (bonds[k].i < 0 || bonds[k].i >= n || bonds[k].j < 0 || bonds[k].j >= n)
@@ -100,7 +99,7 @@ inline std::vector<uint8_t> conjugatedBonds(const std::vector<std::string>& elem
   auto implicit = [&](int i, int chgIn) {
     const Periodic p = periodic(element[i]);
     if (p.dv == -1 || p.valences.back() == -1) return 0;
-    int64_t chg = std::clamp<int64_t>(chgIn, -16, 16);
+    int64_t chg = chgIn;
     if (earlyAtom(element[i])) chg = -chg;
     if (p.z == 6 && chg > 0) chg = -chg;
     for (const int v : p.valences) if ((int64_t)explicitV[i] <= (int64_t)v + chg) return (int)((int64_t)v + chg - explicitV[i]);

@@ -807,7 +807,7 @@ inline Af3Export exportAf3(const Args& args) {
   const std::vector<std::string> allChains = splitNonEmpty(sequence, ':');
   const auto ligandCodes = splitNonEmpty(args.option("ligands"), ',');
   const auto ligandSmiles = splitNonEmpty(args.option("smiles"), '|');
-  if (sequence.empty() && request.ligands.empty() && ligandCodes.empty() && ligandSmiles.empty())
+  if (sequence.empty() && !(annotated && !request.ligands.empty()))
     throw std::runtime_error("the native featuriser needs --job or --sequence (a batch dump is the JavaScript exporter's)");
   appendChainIds(out.chainIds, ligandCodes.size() + ligandSmiles.size());   // (after the job's own chains, as they are built)
   // Resolve the binder before search or chemistry, in the order we build the chains below. Both passes
@@ -829,7 +829,7 @@ inline Af3Export exportAf3(const Args& args) {
       has = !spec.empty();
       if (has) for (auto& path : splitOn(spec, ',')) list.push_back(readAlignment(trimWs(path)));
       if (list.size() > 1) {
-        const auto seqs = splitOn(sequence, ':');
+        const auto seqs = splitNonEmpty(sequence, ':');
         const auto kinds = haveJob ? request.chainKinds : splitOn(args.option("kinds"), ',');
         size_t at = 0;
         for (size_t c = 0; c < seqs.size(); ++c) if (c >= kinds.size() || kinds[c].empty() || kinds[c] == "protein") {
@@ -1068,7 +1068,7 @@ inline Af3Export exportAf3(const Args& args) {
   // the dialect's conventions. AF3 pairs only when more than one distinct protein sequence is present - which also
   // decides its query-only alignment below
   std::set<std::string> proteinSeqs;
-  { auto seqs = splitOn(sequence, ':');
+  { auto seqs = splitNonEmpty(sequence, ':');
     for (size_t c = 0; c < seqs.size(); ++c)
       if ((c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein") proteinSeqs.insert(seqs[c]);
   }
@@ -1077,7 +1077,7 @@ inline Af3Export exportAf3(const Args& args) {
     // protein chains otherwise) - batch.js; and AF3's pairing rule, more than one unique protein sequence
     std::vector<int> chainOfColumn;
     std::string msaQuery;
-    { auto seqs = splitOn(sequence, ':');
+    { auto seqs = splitNonEmpty(sequence, ':');
       for (size_t c = 0; c < seqs.size(); ++c) {
         const bool protein = (c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein";
         if (!msaColumnKinds.empty() || protein) {
@@ -1205,7 +1205,7 @@ inline Af3Export exportAf3(const Args& args) {
   // (D.familyMsa: a variant's MSA is its family's - variants.h)
   const bool if2Msa = D.familyMsa == "intellifold2";
   if ((D.familyMsa == "boltz2" || if2Msa) && alignment.present) {
-    auto seqs = splitOn(sequence, ':');
+    auto seqs = splitNonEmpty(sequence, ':');
     std::vector<int> lengths, ids;
     for (size_t c = 0; c < seqs.size(); ++c)
       if (o.msaCoversNucleic || (c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein") {
@@ -1233,7 +1233,7 @@ inline Af3Export exportAf3(const Args& args) {
   // Protenix-2, Mol-1 and OpenDDE: their own MSA rows, as genuine Protenix builds them (Mol-1's and OpenDDE's MSA code
   // is Protenix's, line for line) - species pairing, msa_pair_as_unpair (protenix_pool.h)
   if (D.familyMsa == "protenix" && alignment.present) {
-    auto seqs = splitOn(sequence, ':');
+    auto seqs = splitNonEmpty(sequence, ':');
     std::vector<int> lengths, ids;
     for (size_t c = 0; c < seqs.size(); ++c)
       if (o.msaCoversNucleic || (c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein") {
@@ -1266,7 +1266,7 @@ inline Af3Export exportAf3(const Args& args) {
   }
   // RoseTTAFold3: its own MSA rows and residue_is_paired, as atomworks builds them (rf3_pool.h)
   if (D.familyMsa == "rosettafold3" && alignment.present) {
-    auto seqs = splitOn(sequence, ':');
+    auto seqs = splitNonEmpty(sequence, ':');
     std::vector<std::string> kinds;
     std::vector<int> lengths, ids;
     for (size_t c = 0; c < seqs.size(); ++c) {
@@ -1290,7 +1290,7 @@ inline Af3Export exportAf3(const Args& args) {
     bool applied = false;
     if (alignment.present) {
       std::vector<ChaiChain> chains;
-      auto seqs = splitOn(sequence, ':');
+      auto seqs = splitNonEmpty(sequence, ':');
       std::vector<int> lengths, ids;
       for (size_t c = 0; c < seqs.size(); ++c) {
         ChaiChain one{seqs[c], c < o.chainKinds.size() ? o.chainKinds[c] : "protein"};
@@ -1424,7 +1424,7 @@ inline Af3Export exportAf3(const Args& args) {
 
   // the template slots (templates.h, each part by the page's buildTemplate), rf3's stereocentres, then the embedder's
   // passes - in the exporter's order
-  std::vector<std::string> chains = splitOn(sequence, ':');
+  std::vector<std::string> chains = splitNonEmpty(sequence, ':');
   // helico: its template embedder never reads a template - it always builds Protenix's four dummy slots (Helico's
   // model/template.py) - so one handed in would be taken by weights that never saw one: refused, never folded
   if (dialectRow(familyName).name == "helico") {

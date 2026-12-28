@@ -44,22 +44,24 @@ int main() {
           << (protein ? R"({"protein":{"id":"A","sequence":"AG","unpairedMsa":"","pairedMsa":"","templates":[]}},)" : "")
           << ligand << "],\"userCCD\":" << jsonString(ccd) << "}";
       std::vector<std::string> args{"unused-output", "--job=" + std::string(path), "--no-weights", "--family=" + std::string(family)};
-      for (bool annotatedTopology : {false, true}) {
-        std::vector<std::string> runArgs = args;
-        if (annotatedTopology) runArgs.push_back("--annotated-topology");
-        auto out = exportAf3(Args(runArgs));
-        assert(out.tokens == atoms + (protein ? 2 : 0));
-        assert(std::stoi(field(out.entries, "batch.sequences").value) >= 1);
-        for (const auto& entry : out.entries.list) if (entry.kind == 't')
-          for (float value : values<float>(out.entries, entry.name)) assert(std::isfinite(value));
-        assert(out.pdb.find("HETATM") != std::string::npos);
-        if (!protein && atoms == 1) {
-          const auto mask = values<float>(out.entries, "batch.refMask");
-          const auto charge = values<float>(out.entries, "batch.refCharge");
-          float total = 0;
-          for (size_t i = 0; i < mask.size(); ++i) total += mask[i] * charge[i];
-          assert(total == 1.f);
-        }
+      if (!protein) {
+        bool refused = false;
+        try { exportAf3(Args(args)); } catch (const std::runtime_error&) { refused = true; }
+        assert(refused);  // Existing ordinary-JSON policy.
+      }
+      args.push_back("--annotated-topology");
+      auto out = exportAf3(Args(args));
+      assert(out.tokens == atoms + (protein ? 2 : 0));
+      assert(std::stoi(field(out.entries, "batch.sequences").value) >= 1);
+      for (const auto& entry : out.entries.list) if (entry.kind == 't')
+        for (float value : values<float>(out.entries, entry.name)) assert(std::isfinite(value));
+      assert(out.pdb.find("HETATM") != std::string::npos);
+      if (!protein && atoms == 1) {
+        const auto mask = values<float>(out.entries, "batch.refMask");
+        const auto charge = values<float>(out.entries, "batch.refCharge");
+        float total = 0;
+        for (size_t i = 0; i < mask.size(); ++i) total += mask[i] * charge[i];
+        assert(total == 1.f);
       }
     }
     for (bool emptyJob : {false, true}) {

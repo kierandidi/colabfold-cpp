@@ -1577,7 +1577,7 @@ int run(int argc, char** argv) try {
                 const Json* sel = e.get("select");
                 if (sel && sel->isString()) entry.select = sel->s;
                 const Json* grp = e.get("group");
-                if (grp) {
+                if (grp && !Json::absent(grp)) {
                   entry.hasGroup = true;
                   entry.group = conditionGroup(*grp, key);
                 }
@@ -2269,7 +2269,7 @@ int run(int argc, char** argv) try {
               const Json* sel = e.get("select");
               if (sel && sel->isString()) entry.select = sel->s;
               const Json* grp = e.get("group");
-              if (grp) {
+              if (grp && !Json::absent(grp)) {
                 entry.hasGroup = true;
                 entry.group = conditionGroup(*grp, key);
               }

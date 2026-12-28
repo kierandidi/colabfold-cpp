@@ -23,7 +23,6 @@ inline constexpr int MAX_YAML_DEPTH = 256;
 inline std::vector<std::string> yamlSplitFlow(const std::string& inner, const std::string& where) {
   std::vector<std::string> parts;
   size_t start = 0;
-  int depth = 0;
   char quote = 0;
   for (size_t i = 0; i < inner.size(); ++i) {
     const char c = inner[i];
@@ -36,18 +35,16 @@ inline std::vector<std::string> yamlSplitFlow(const std::string& inner, const st
       continue;
     }
     if (c == '"' || c == '\'') { quote = c; continue; }
-    if (c == '[' || c == '{') ++depth;
-    else if (c == ']' || c == '}') {
-      --depth;
-      if (depth < 0) throw std::runtime_error(where + ": unmatched \"" + std::string(1, c) + "\" in flow collection");
-    } else if (c == ',' && depth == 0) {
+    if (c == '[' || c == '{' || c == ']' || c == '}')
+      throw std::runtime_error(where + ": a nested flow collection is not supported");
+    if (c == ',') {
       parts.push_back(inner.substr(start, i - start));
       start = i + 1;
     }
   }
   if (quote) throw std::runtime_error(where + ": an unclosed quoted string");
-  if (depth != 0) throw std::runtime_error(where + ": an unclosed flow collection");
-  parts.push_back(inner.substr(start));
+  const std::string tail = inner.substr(start);
+  if (!yamlTrim(tail).empty() || parts.empty()) parts.push_back(tail);
   return parts;
 }
 
@@ -329,8 +326,8 @@ inline std::vector<Spec> potentialSpecs(const lf::Json& raw) {
     const lf::Json* tol = entry.get("sigma_tolerance");
     if ((kind == "BondLengthPotential" || kind == "BondAnglePotential") && !tol) throw std::runtime_error(kind + " needs sigma_tolerance");
     if (tol) {
-      if (tol->kind != lf::Json::Number || std::isnan(tol->n))
-        throw std::runtime_error(kind + " sigma_tolerance must be a number");
+      if (tol->kind != lf::Json::Number || !std::isfinite(tol->n) || !std::isfinite((float)tol->n) || tol->n < 0.0)
+        throw std::runtime_error(kind + " sigma_tolerance must be a finite non-negative number");
       s.sigmaTolerance = tol->n;
     }
     for (auto& [k, v] : entry.o)

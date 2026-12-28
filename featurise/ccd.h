@@ -153,15 +153,28 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
   };
   size_t pos = 0;
   const std::string tagPrefix = upper(prefix) + ".";
+  auto isEnd = [&](std::string_view sv) {
+    if (sv.empty()) return false;
+    if (sv[0] == '_') return true;
+    const auto kw = upper(std::string(sv.substr(0, std::min<size_t>(5, sv.size()))));
+    const bool endWord = sv.size() == 5 || (sv.size() > 5 && std::isspace((unsigned char)sv[5]));
+    return kw == "DATA_" || (kw == "STOP_" && endWord) || (kw == "LOOP_" && endWord) ||
+           (upper(std::string(sv.substr(0, std::min<size_t>(5, sv.size())))) == "SAVE_");
+  };
   while (pos <= text.size()) {
     const auto raw = cif_detail::nextRawLine(text, pos);
     if (!raw.empty() && raw.front() == ';') {
       std::string block(raw.substr(1));
       if (!block.empty() && block.back() == '\r') block.pop_back();
       bool closed = false;
+      std::string_view afterClose;
       while (pos <= text.size()) {
         const auto next = cif_detail::nextRawLine(text, pos);
-        if (!next.empty() && next.front() == ';') { closed = true; break; }
+        if (!next.empty() && next.front() == ';') {
+          closed = true;
+          afterClose = cif_detail::trimView(next.substr(1));
+          break;
+        }
         std::string lineStr(next);
         if (!lineStr.empty() && lineStr.back() == '\r') lineStr.pop_back();
         if (!block.empty()) block += '\n';
@@ -169,8 +182,20 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
       }
       if (!closed) throw std::runtime_error(prefix + " has an unterminated mmCIF text field");
       if (!inHeader) continue;
-      if (loopHeader) cell(trimWs(block));
-      else { single.emplace_back(loop.columns.back(), trimWs(block)); inHeader = false; }
+      if (loopHeader) {
+        cell(trimWs(block));
+        if (!afterClose.empty() && afterClose[0] != '#') {
+          if (isEnd(afterClose)) break;
+          for (const auto& f : cifFields(std::string(afterClose))) {
+            if (f[0] == '#') break;
+            cell(stripQuotes(f));
+          }
+        }
+      } else {
+        if (single.empty() || single.back().first != loop.columns.back())
+          single.emplace_back(loop.columns.back(), trimWs(block));
+        if (!afterClose.empty() && afterClose[0] != '#' && isEnd(afterClose)) break;
+      }
       continue;
     }
     std::vector<std::string_view> tags;

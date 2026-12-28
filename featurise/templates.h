@@ -481,7 +481,7 @@ inline std::vector<CifAtom> parseCifAtoms(const std::string& text, bool keepNonF
         if (iCode == "." || iCode == "?") iCode = "";
         std::string_view altLoc = pick(cAlt, "");
         a.hetero = pick(cGroup, "ATOM") == "HETATM";
-        a.name.assign(pickPresent(cAuthAtom, pickPresent(cLabelAtom, "")));
+        a.name.assign(pick(cAuthAtom, pick(cLabelAtom, "")));
         if (altLoc != "." && altLoc != "?") a.altLoc.assign(altLoc);
         std::string_view comp = pickPresent(cAuthComp, pickPresent(cLabelComp, ""));
         a.resName.assign(comp);
