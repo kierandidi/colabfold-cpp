@@ -96,13 +96,13 @@ inline std::vector<uint8_t> conjugatedBonds(const std::vector<std::string>& elem
     }
     explicitV[i] = (int)std::round(s + 0.1);
   }
-  auto implicit = [&](int i, int chgIn) {
+  auto implicit = [&](int i, int chgIn) -> int64_t {
     const Periodic p = periodic(element[i]);
     if (p.dv == -1 || p.valences.back() == -1) return 0;
     int64_t chg = chgIn;
     if (earlyAtom(element[i])) chg = -chg;
     if (p.z == 6 && chg > 0) chg = -chg;
-    for (const int v : p.valences) if ((int64_t)explicitV[i] <= (int64_t)v + chg) return (int)((int64_t)v + chg - explicitV[i]);
+    for (const int v : p.valences) if ((int64_t)explicitV[i] <= (int64_t)v + chg) return (int64_t)v + chg - explicitV[i];
     return -1;
   };
   std::vector<int> violators;
@@ -113,15 +113,15 @@ inline std::vector<uint8_t> conjugatedBonds(const std::vector<std::string>& elem
     for (int i = 0; i < n; ++i) if (implicit(i, fixed[i]) < 0) return std::vector<uint8_t>(bonds.size(), 0);
     charge = fixed;
   }
-  std::vector<int> hydrogens(n);
+  std::vector<int64_t> hydrogens(n);
   for (int i = 0; i < n; ++i) hydrogens[i] = implicit(i, charge[i]);
-  auto electrons = [&](int i) {
+  auto electrons = [&](int i) -> int64_t {
     const Periodic p = periodic(element[i]);
     if (p.dv <= 1) return -1;
-    const int deg = degree[i] + hydrogens[i];
+    const int64_t deg = (int64_t)degree[i] + hydrogens[i];
     if (deg > 3) return -1;
-    const int nlp = std::max(p.nouter - p.dv - charge[i], 0);
-    int res = (p.dv - deg) + nlp;
+    const int64_t nlp = std::max<int64_t>((int64_t)p.nouter - p.dv - (int64_t)charge[i], 0);
+    int64_t res = ((int64_t)p.dv - deg) + nlp;
     if (res > 1 && explicitV[i] - degree[i] > 1) res = 1;
     return res;
   };
@@ -133,14 +133,14 @@ inline std::vector<uint8_t> conjugatedBonds(const std::vector<std::string>& elem
   for (size_t k = 0; k < bonds.size(); ++k) conj[k] = aromaticType(bonds[k].type);
   for (int i = 0; i < n; ++i) {
     if (!candidate(i)) continue;
-    const int sbo = degree[i] + hydrogens[i];
+    const int64_t sbo = (int64_t)degree[i] + hydrogens[i];
     if (sbo < 2 || sbo > 3) continue;
     for (const int b1 : incident[i]) {
       if (contrib[b1] < 1.5) continue;
       for (const int b2 : incident[i]) {
         if (b1 == b2) continue;
         const int other = bonds[b2].i == i ? bonds[b2].j : bonds[b2].i;
-        if (degree[other] + hydrogens[other] > 3) continue;
+        if ((int64_t)degree[other] + hydrogens[other] > 3) continue;
         if (candidate(other)) { conj[b1] = 1; conj[b2] = 1; }
       }
     }

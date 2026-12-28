@@ -158,8 +158,10 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
     if (sv[0] == '_') return true;
     const auto kw = upper(std::string(sv.substr(0, std::min<size_t>(5, sv.size()))));
     const bool endWord = sv.size() == 5 || (sv.size() > 5 && std::isspace((unsigned char)sv[5]));
-    return kw == "DATA_" || (kw == "STOP_" && endWord) || (kw == "LOOP_" && endWord) ||
-           (upper(std::string(sv.substr(0, std::min<size_t>(5, sv.size())))) == "SAVE_");
+    const bool isGlobal = sv.size() >= 7 && upper(std::string(sv.substr(0, 7))) == "GLOBAL_" &&
+                          (sv.size() == 7 || std::isspace((unsigned char)sv[7]));
+    return kw == "DATA_" || kw == "SAVE_" || isGlobal ||
+           (kw == "STOP_" && endWord) || (kw == "LOOP_" && endWord);
   };
   while (pos <= text.size()) {
     const auto raw = cif_detail::nextRawLine(text, pos);
@@ -194,7 +196,19 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
       } else {
         if (single.empty() || single.back().first != loop.columns.back())
           single.emplace_back(loop.columns.back(), trimWs(block));
-        if (!afterClose.empty() && afterClose[0] != '#' && isEnd(afterClose)) break;
+        if (!afterClose.empty() && afterClose[0] != '#') {
+          const auto afterStr = std::string(afterClose);
+          if (upper(afterStr.substr(0, std::min(afterStr.size(), tagPrefix.size()))) == tagPrefix) {
+            auto parts = cifFields(afterStr);
+            if (!parts.empty()) {
+              std::string col = parts[0].substr(tagPrefix.size());
+              loop.columns.push_back(col);
+              if (parts.size() > 1 && parts[1][0] != '#') single.emplace_back(col, stripQuotes(parts[1]));
+            }
+          } else if (isEnd(afterClose)) {
+            break;
+          }
+        }
       }
       continue;
     }
