@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <map>
@@ -138,10 +139,10 @@ struct Graph {
     return (int)hs.size();
   }
   bool overvalent(int a, const std::vector<int>& degree) const {
-    int expected = defaultValence(element[a]);
+    int64_t expected = defaultValence(element[a]);
     if (expected < 0) return false;
-    if (element[a] != "C") expected += charge[a];
-    return degree[a] > expected;
+    if (element[a] != "C") expected += (int64_t)charge[a];
+    return (int64_t)degree[a] > expected;
   }
   std::vector<int> degrees() const {
     std::vector<int> out(name.size(), 0);

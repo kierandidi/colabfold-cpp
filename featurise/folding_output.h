@@ -493,14 +493,13 @@ inline void finalizeOne(const Json& job, const Block* annotationSource, const Js
     std::map<Endpoint,bioemu2::physicality::Point> emitted;
     for (size_t i=0;i<sites.at("id").size();++i)
       emitted[endpoint(sites,"",i)]={jsNumberOf(at(sites,"Cartn_x",i)),jsNumberOf(at(sites,"Cartn_y",i)),jsNumberOf(at(sites,"Cartn_z",i))};
-    std::vector<bioemu2::physicality::Point> coordinates;
     const auto* atomKeys = topology->get("atomKeys");
-    if (!atomKeys || !atomKeys->isArray())
-      throw std::runtime_error("BioEmu2 physicality topology is missing its atom keys");
+    if (!atomKeys || !atomKeys->isArray()) throw std::runtime_error("Invalid physicality atomKeys");
+    std::vector<bioemu2::physicality::Point> coordinates;
     for (const auto& row:atomKeys->a) {
       if (!row.isArray() || row.a.size() < 3 || !row.a[0].isString() || !row.a[2].isString())
         throw std::runtime_error("BioEmu2 physicality topology has an incomplete atom key");
-      const Endpoint key{row.a.at(0).s,integer(row.a.at(1),"physicality residue",INT32_MIN),row.a.at(2).s};
+      const Endpoint key{row.a[0].s,integer(row.a[1],"physicality residue",INT32_MIN),row.a[2].s};
       const auto found=emitted.find(key);
       coordinates.push_back(found==emitted.end()?bioemu2::physicality::Point{NAN,NAN,NAN}:found->second);
     }

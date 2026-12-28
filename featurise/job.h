@@ -184,7 +184,7 @@ inline std::vector<std::string> userCcdCodes(const std::string& text) {
   std::vector<std::string> out;
   for (const auto& block : splitCifDataBlocks(text)) {
     std::string code = upper(stripQuotes(cifValue(block, "_chem_comp.id")));
-    if (!code.empty()) out.push_back(code);
+    if (!code.empty() && code != "?" && code != ".") out.push_back(code);
   }
   return out;
 }
@@ -199,7 +199,7 @@ inline std::optional<std::string> modificationProblem(const Modification& m, con
   if (code.empty()) return "Choose a modification";
   if (!ccdShaped(code) && std::find(userCodes.begin(), userCodes.end(), code) == userCodes.end())
     return "A CCD code is 1-5 letters or digits, like SEP or PTR, or a defined userCCD component";
-  if (!jsIsInteger(m.position) || m.position < 1) return "A position is a whole number, counting from 1";
+  if (!jsIsInteger(m.position) || m.position < 1 || m.position > INT32_MAX) return "A position is a whole number, counting from 1";
   if (m.position > (double)sequence.size())
     return "Position " + jsNumber(m.position) + " is past the end of a " + std::to_string(sequence.size()) + "-residue sequence";
   char parent = sequence[(size_t)m.position - 1];
@@ -210,6 +210,8 @@ inline std::optional<std::string> modificationProblem(const Modification& m, con
 }
 // a SMILES ligand's heavy-atom count, or a refusal in the parser's words (set by the SMILES module)
 inline int SMILES_ATOM_COUNT(const std::string& smiles) { return (int)chem::parseSmiles(smiles).atoms.size(); }
+inline constexpr int MAX_ENTITY_COPIES = 10000;
+
 inline std::optional<std::string> entityProblem(const Entity& e) {
   static const std::vector<std::string> types = {"protein", "dna", "rna", "ligand", "smiles", "bond", "crosslink",
                                                   "pocket", "contact"};
@@ -247,7 +249,7 @@ inline std::optional<std::string> entityProblem(const Entity& e) {
     return std::nullopt;
   }
   if (!jsIsInteger(e.copies) || e.copies < 1) return "Copies must be a whole number, at least 1";
-  if (e.copies > 10000) return "At most 10,000 copies";
+  if (e.copies > MAX_ENTITY_COPIES) return "At most 10,000 copies";
   std::string value = trimWs(e.value);
   if (value.empty()) {
     if (e.type == "ligand") return "Enter a CCD code";
@@ -588,6 +590,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
       auto& [kind, body] = entry.o[0];
       if ((kind != "protein" && kind != "rna" && kind != "dna") || !body.isObject()) continue;
       const Json* id = body.get("id");
+      if (id && id->isArray() && id->a.size() > MAX_ENTITY_COPIES) refuse("At most 10,000 copies");
       int copies = id != nullptr && id->isArray() ? (int)id->a.size() : 1;
       if (kind != "protein") { polymerCopy += copies; continue; }
       const Json* list = body.get("templates");
@@ -727,6 +730,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
       refuse(where + ": `maxTemplateDate` chooses which template is found, and this page has no such control");
     Entity e;
     e.copies = copiesOf(body, where);
+    if (e.copies > MAX_ENTITY_COPIES) refuse(where + ": At most 10,000 copies");
     e.ids = idsOf(body);
     if (type->second.first == "ligand") {
       if (!Json::absent(body.get("smiles"))) {
@@ -821,7 +825,8 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
               refuse(where + ": queryIndices and templateIndices are two lists of one length");
             for (auto* list : {q, ti})
               for (auto& v : list->a)
-                if (!v.isNumber() || !jsIsInteger(v.n) || v.n < 0) refuse(where + ": queryIndices and templateIndices hold whole numbers from 0");
+                if (!v.isNumber() || !jsIsInteger(v.n) || v.n < 0 || v.n > INT32_MAX)
+                  refuse(where + ": queryIndices and templateIndices hold whole numbers from 0");
             et.hasMapping = true;
             for (size_t k = 0; k < q->a.size(); ++k) et.mapping.push_back({(int)q->a[k].n, (int)ti->a[k].n});
           }
@@ -898,7 +903,8 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
           refuse(where + " " + which + ": no chain \"" + chain + "\" in this job (it has " + (have.empty() ? "none named" : have) + ")");
         }
         const Json& r = side.a[1];
-        if (!r.isNumber() || !jsIsInteger(r.n) || r.n < 1) refuse(where + " " + which + ": residue " + jsString(&r) + " is not a position");
+        if (!r.isNumber() || !jsIsInteger(r.n) || r.n < 1 || r.n > (double)INT32_MAX)
+          refuse(where + " " + which + ": residue " + jsString(&r) + " is not a position");
         // (a ligand chain has as many residues as components - AlphaFold 3's "Invalid residue ID(s) in bond"; read as
         // its only component, ["B", 2, "C"] on an ACT bonded the ACT - web/job-json.js)
         for (auto& [k, residues] : residuesOfId)
@@ -1024,7 +1030,8 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
                                                           : std::vector<std::string>{"token1", "token2", "maxDistance", "force"};
       checkKeys(body, allowed, where);
       const Json* d = body.get("maxDistance");
-      if (Json::absent(d) || !d->isNumber() || !(d->n > 0)) refuse(where + ": maxDistance must be a positive number of Angstrom");
+      const float fd = (d && d->isNumber()) ? (float)d->n : 0.f;
+      if (Json::absent(d) || !d->isNumber() || !(d->n > 0) || !std::isfinite(fd) || !(fd > 0.f)) refuse(where + ": maxDistance must be a positive number of Angstrom");
       if (const Json* f = body.get("force"); !Json::absent(f) && f->kind == Json::Bool && f->b)
         refuse(where + ": force (steering the sampler toward the constraint) is not implemented here");
       Entity c;

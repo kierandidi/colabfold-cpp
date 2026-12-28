@@ -52,6 +52,15 @@ class JsonReader {
   const std::string& t;
   bool strictKeys;
   size_t i = 0;
+  static constexpr int MAX_DEPTH = 256;
+  int depth = 0;
+  struct DepthGuard {
+    int& d;
+    explicit DepthGuard(int& depthRef) : d(depthRef) {
+      if (++d > MAX_DEPTH) { --d; throw std::runtime_error("JSON nesting depth limit exceeded"); }
+    }
+    ~DepthGuard() { --d; }
+  };
   [[noreturn]] void fail(const std::string& what) {
     throw std::runtime_error(what + " at position " + std::to_string(i));
   }
@@ -59,6 +68,7 @@ class JsonReader {
     while (i < t.size() && (t[i] == ' ' || t[i] == '\n' || t[i] == '\r' || t[i] == '\t')) ++i;
   }
   Json value() {
+    DepthGuard guard(depth);
     space();
     if (i >= t.size()) fail("Unexpected end of JSON input");
     char c = t[i];
@@ -186,6 +196,7 @@ class JsonReader {
       while (i < t.size() && isdigit((unsigned char)t[i])) ++i;
     }
     Json v; v.kind = Json::Number; v.n = std::strtod(t.substr(start, i - start).c_str(), nullptr);
+    if (!std::isfinite(v.n)) fail("Non-finite number in JSON");
     return v;
   }
 };

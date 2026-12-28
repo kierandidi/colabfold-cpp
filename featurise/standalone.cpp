@@ -24,7 +24,7 @@ struct TempDirGuard {
     if (!dir.empty()) {
       const size_t slash = dir.rfind('/');
       const std::string parent = slash == std::string::npos ? dir : dir.substr(0, slash);
-      if (system(("rm -rf " + search::shellQuote(parent)).c_str())) {}
+      if (system(("rm -rf -- " + search::shellQuote(parent)).c_str())) {}
     }
   }
   void release() { dir.clear(); files.clear(); }
@@ -84,7 +84,7 @@ static std::vector<std::string> prepareCifInDir(const std::vector<std::string>& 
   std::vector<std::string> prepList = {"--family=" + family};
   for (const auto& f : flags) {
     const std::string n = flagName(f);
-    if (n == "ccd" || n == "seed" || n == "seeds" || n == "max-template-date") prepList.push_back(f);
+    if (n == "ccd" || n == "seed" || n == "seeds" || n == "max-template-date" || n == "sandbox-paths") prepList.push_back(f);
   }
   if (raw.option("ccd").empty()) {
     for (const auto& f : extra) if (flagName(f) == "ccd") prepList.push_back(f);
@@ -96,7 +96,7 @@ static std::vector<std::string> prepareCifInDir(const std::vector<std::string>& 
   std::vector<std::string> out;
   for (const auto& f : flags) {
     const std::string n = flagName(f);
-    if (n == "job" || n == "max-template-date" || n == "physicality" || n == "prepared") continue;
+    if (n == "job" || n == "max-template-date" || n == "physicality" || n == "prepared" || n == "sandbox-paths") continue;
     out.push_back(f);
   }
   out.push_back("--job=" + info.jobPath.string());
@@ -684,7 +684,7 @@ static int jobStatus(const std::string& path) {
 }
 static bool removeBatchDir(const std::string& dir) {
   const std::string parent = dir.substr(0, dir.rfind('/'));
-  return system(("rm -rf " + search::shellQuote(parent)).c_str()) == 0 && !fetch::exists(parent);
+  return system(("rm -rf -- " + search::shellQuote(parent)).c_str()) == 0 && !fetch::exists(parent);
 }
 static std::atomic<int> BATCH_FAILED{0};
 static std::atomic<bool> BATCH_REPORTED{false};

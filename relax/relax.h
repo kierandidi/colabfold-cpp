@@ -18,7 +18,7 @@
 
 namespace omm_relax {
 
-[[noreturn]] inline void fail(const std::string& m) { fprintf(stderr, "omm relax: %s\n", m.c_str()); exit(1); }
+[[noreturn]] inline void fail(const std::string& m) { throw std::runtime_error("omm relax: " + m); }
 
 // ---- a structure: chains of residues of named atoms (positions in nm)
 struct Atom { std::string name, element; double x[3]; double bfactor = 0; };
@@ -45,7 +45,7 @@ inline Structure readPdb(const std::string& text) {
         for (int k = 0; k < 3; k++) a.x[k] = std::stod(l.substr(30 + 8 * k, 8)) * 0.1;
         a.bfactor = l.size() >= 66 ? std::atof(l.substr(60, 6).c_str()) : 0;
         a.element = l.size() >= 78 ? trim(l.substr(76, 2)) : "";
-        if (a.element.empty()) { for (char c : a.name) if (isalpha(c)) { a.element = std::string(1, c); break; } }
+        if (a.element.empty()) { for (char c : a.name) if (isalpha((unsigned char)c)) { a.element = std::string(1, c); break; } }
         const std::string chain = l.substr(21, 1), rid = l.substr(22, 5), rname = trim(l.substr(17, 3));
         if (chain != lastChain) { s.chains.emplace_back(); lastChain = chain; lastRes = ""; }
         if (rid != lastRes) { Residue r; r.name = rname; r.chain = chain; r.id = rid; s.chains.back().push_back(r); lastRes = rid; }
@@ -58,11 +58,12 @@ inline Structure readPdb(const std::string& text) {
 inline std::string writePdb(const Structure& s) {
     std::string out; char buf[128]; int serial = 1;
     for (const auto& ch : s.chains) {
+        if (ch.empty()) continue;
         for (const Residue& R : ch) for (const Atom& a : R.atoms) {
             const double x = a.x[0] * 10, y = a.x[1] * 10, z = a.x[2] * 10;
             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(a.bfactor))
                 fail("non-finite coordinate in writePdb");
-            std::string an = a.name; if (an.size() < 4 && isalpha(an[0]) && a.element.size() < 2) an = " " + an;
+            std::string an = a.name; if (an.size() < 4 && !an.empty() && isalpha((unsigned char)an[0]) && a.element.size() < 2) an = " " + an;
             snprintf(buf, sizeof buf, "ATOM  %5d %-4s %3s %s%5s   %8.3f%8.3f%8.3f  1.00%6.2f          %2s  \n", serial++ % 100000, an.c_str(), R.name.c_str(), R.chain.c_str(), R.id.c_str(),
                      x, y, z, a.bfactor, a.element.c_str());
             out += buf;
@@ -295,11 +296,14 @@ inline double torsionTerm(const double* x, int i, int j, int l, int m, int per, 
     auto dot = [](const double* a, const double* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     double rij[3], rkj[3], rkl[3]; for (int q = 0; q < 3; q++) { rij[q] = x[3 * i + q] - x[3 * j + q]; rkj[q] = x[3 * l + q] - x[3 * j + q]; rkl[q] = x[3 * l + q] - x[3 * m + q]; }
     double mv[3], nv[3]; cross(rij, rkj, mv); cross(rkj, rkl, nv);
-    const double m2 = dot(mv, mv), n2 = dot(nv, nv), rkjn = std::sqrt(dot(rkj, rkj));
-    double c = dot(mv, nv) / std::sqrt(m2 * n2); c = std::max(-1.0, std::min(1.0, c));
+    const double m2 = dot(mv, mv), n2 = dot(nv, nv), rkj2 = dot(rkj, rkj), rkjn = std::sqrt(rkj2);
+    const double mn = std::sqrt(m2 * n2);
+    if (!std::isfinite(m2) || !std::isfinite(n2) || !std::isfinite(rkj2) || !std::isfinite(mn)) return NAN;
+    if (m2 == 0.0 || n2 == 0.0 || rkj2 == 0.0 || mn == 0.0) return 0.0;
+    double c = dot(mv, nv) / mn; c = std::max(-1.0, std::min(1.0, c));
     const double phi = (dot(rij, nv) < 0 ? -1.0 : 1.0) * std::acos(c);
     const double E = k * (1 + std::cos(per * phi - phase)), dV = -k * per * std::sin(per * phi - phase);
-    const double p_ = dot(rij, rkj) / (rkjn * rkjn), q_ = dot(rkl, rkj) / (rkjn * rkjn);
+    const double p_ = dot(rij, rkj) / rkj2, q_ = dot(rkl, rkj) / rkj2;
     for (int q = 0; q < 3; q++) {
         const double fi = -dV * rkjn / m2 * mv[q], fl = dV * rkjn / n2 * nv[q];
         f[3 * i + q] += fi; f[3 * m + q] += fl; f[3 * j + q] += -fi + p_ * fi - q_ * fl; f[3 * l + q] += -fl - p_ * fi + q_ * fl;
@@ -309,11 +313,14 @@ inline double torsionTerm(const double* x, int i, int j, int l, int m, int per, 
 // a harmonic angle 0.5 k (theta - th0)^2 on i j l
 inline double angleTerm(const double* x, int i, int j, int l, double th0, double k, double* f) {
     double u[3], v[3]; for (int q = 0; q < 3; q++) { u[q] = x[3 * i + q] - x[3 * j + q]; v[q] = x[3 * l + q] - x[3 * j + q]; }
-    const double ru = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]), rv = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    double c = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (ru * rv); c = std::max(-1.0, std::min(1.0, c));
+    const double ru2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2], rv2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    const double ru = std::sqrt(ru2), rv = std::sqrt(rv2), rurv = ru * rv;
+    if (!std::isfinite(ru2) || !std::isfinite(rv2) || !std::isfinite(rurv)) return NAN;
+    if (ru2 == 0.0 || rv2 == 0.0 || rurv == 0.0) return 0.0;
+    double c = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / rurv; c = std::max(-1.0, std::min(1.0, c));
     const double dth = std::acos(c) - th0, s = std::max(1e-12, std::sqrt(1 - c * c)), g = -k * dth / s;
     for (int q = 0; q < 3; q++) {
-        const double dci = (v[q] / (ru * rv) - c * u[q] / (ru * ru)), dcl = (u[q] / (ru * rv) - c * v[q] / (rv * rv));
+        const double dci = (v[q] / rurv - c * u[q] / ru2), dcl = (u[q] / rurv - c * v[q] / rv2);
         f[3 * i + q] -= g * dci; f[3 * l + q] -= g * dcl; f[3 * j + q] += g * (dci + dcl);
     }
     return 0.5 * k * dth * dth;
@@ -328,17 +335,23 @@ inline Energies energyHost(const System& S, const double* x, double* f, const st
     auto d3 = [&](int i, int j, double* d) { for (int m = 0; m < 3; m++) d[m] = x[3 * i + m] - x[3 * j + m]; };
     for (const Bond& b : S.bonds) {
         double d[3]; d3(b.i, b.j, d); const double r = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), dr = r - b.r0;
-        E.bond += 0.5 * b.k * dr * dr; const double g = b.k * dr / r;
-        for (int m = 0; m < 3; m++) { f[3 * b.i + m] -= g * d[m]; f[3 * b.j + m] += g * d[m]; }
+        E.bond += 0.5 * b.k * dr * dr;
+        if (!std::isfinite(r) || r > 0.0) {
+            const double g = b.k * dr / r;
+            for (int m = 0; m < 3; m++) { f[3 * b.i + m] -= g * d[m]; f[3 * b.j + m] += g * d[m]; }
+        }
     }
     for (const Angle& a : S.angles) {
         double u[3], v[3]; d3(a.i, a.j, u); d3(a.l, a.j, v);
-        const double ru = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]), rv = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        double c = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (ru * rv); c = std::max(-1.0, std::min(1.0, c));
+        const double ru2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2], rv2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        const double ru = std::sqrt(ru2), rv = std::sqrt(rv2), rurv = ru * rv;
+        if (!std::isfinite(ru2) || !std::isfinite(rv2) || !std::isfinite(rurv)) { E.angle = NAN; continue; }
+        if (ru2 == 0.0 || rv2 == 0.0 || rurv == 0.0) continue;
+        double c = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / rurv; c = std::max(-1.0, std::min(1.0, c));
         const double th = std::acos(c), dth = th - a.th0; E.angle += 0.5 * a.k * dth * dth;
         const double s = std::max(1e-12, std::sqrt(1 - c * c)), g = -a.k * dth / s;   // dE/dcos
         for (int m = 0; m < 3; m++) {
-            const double dci = (v[m] / (ru * rv) - c * u[m] / (ru * ru)), dcl = (u[m] / (ru * rv) - c * v[m] / (rv * rv));
+            const double dci = (v[m] / rurv - c * u[m] / ru2), dcl = (u[m] / rurv - c * v[m] / rv2);
             f[3 * a.i + m] -= g * dci; f[3 * a.l + m] -= g * dcl; f[3 * a.j + m] += g * (dci + dcl);
         }
     }
@@ -347,12 +360,15 @@ inline Energies energyHost(const System& S, const double* x, double* f, const st
         auto dot = [](const double* a, const double* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
         double rij[3], rkj[3], rkl[3]; d3(t.i, t.j, rij); d3(t.l, t.j, rkj); d3(t.l, t.m, rkl);
         double mv[3], nv[3]; cross(rij, rkj, mv); cross(rkj, rkl, nv);
-        const double m2 = dot(mv, mv), n2 = dot(nv, nv), rkjn = std::sqrt(dot(rkj, rkj));
-        double c = dot(mv, nv) / std::sqrt(m2 * n2); c = std::max(-1.0, std::min(1.0, c));
+        const double m2 = dot(mv, mv), n2 = dot(nv, nv), rkj2 = dot(rkj, rkj), rkjn = std::sqrt(rkj2);
+        const double mn = std::sqrt(m2 * n2);
+        if (!std::isfinite(m2) || !std::isfinite(n2) || !std::isfinite(rkj2) || !std::isfinite(mn)) { E.torsion = NAN; continue; }
+        if (m2 == 0.0 || n2 == 0.0 || rkj2 == 0.0 || mn == 0.0) continue;
+        double c = dot(mv, nv) / mn; c = std::max(-1.0, std::min(1.0, c));
         const double phi = (dot(rij, nv) < 0 ? -1.0 : 1.0) * std::acos(c);
         E.torsion += t.k * (1 + std::cos(t.per * phi - t.phase));
         const double dV = -t.k * t.per * std::sin(t.per * phi - t.phase);
-        const double p_ = dot(rij, rkj) / (rkjn * rkjn), q_ = dot(rkl, rkj) / (rkjn * rkjn);
+        const double p_ = dot(rij, rkj) / rkj2, q_ = dot(rkl, rkj) / rkj2;
         for (int m = 0; m < 3; m++) {
             const double fi = -dV * rkjn / m2 * mv[m], fl = dV * rkjn / n2 * nv[m];
             f[3 * t.i + m] += fi; f[3 * t.m + m] += fl;
@@ -363,7 +379,10 @@ inline Energies energyHost(const System& S, const double* x, double* f, const st
     // nonbonded: all pairs, minus the excepted ones, plus the exceptions' own
     std::set<std::pair<int, int>> ex; for (const Exception& e : S.exceptions) ex.insert({e.i, e.j});
     auto pair = [&](int i, int j, double qq, double sg, double ep) {
-        double d[3]; d3(i, j, d); const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], ir2 = 1 / r2, ir = std::sqrt(ir2);
+        double d[3]; d3(i, j, d); const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (!std::isfinite(r2)) { E.nonbonded = NAN; return; }
+        if (r2 == 0.0) { if (!std::isnan(E.nonbonded)) E.nonbonded = INFINITY; return; }
+        const double ir2 = 1 / r2, ir = std::sqrt(ir2);
         const double s6 = std::pow(sg * sg * ir2, 3);
         E.nonbonded += ONE_4PI_EPS0 * qq * ir + 4 * ep * (s6 * s6 - s6);
         const double g = (ONE_4PI_EPS0 * qq * ir + 24 * ep * (2 * s6 * s6 - s6)) * ir2;

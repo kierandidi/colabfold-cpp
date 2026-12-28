@@ -22,9 +22,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -180,9 +183,11 @@ struct Batch {
 // Every rounding is where the reference's is - `Math.fround` at the product and at the frequency,
 // doubles everywhere else - because this is compared as bytes.
 inline vector<float> timeEmbedding(double t, int dim) {
+  if (dim < 0 || (dim & 1) != 0) throw std::runtime_error("timeEmbedding: dim must be a non-negative even integer");
   const int half = dim >> 1;
   vector<float> out(dim);
-  const double scale = lf::jsmath::log(2000.0) / (half - 1);
+  if (half == 0) return out;
+  const double scale = half > 1 ? lf::jsmath::log(2000.0) / (half - 1) : 0.0;
   const float tt = (float)(t * 2000.0);
   for (int i = 0; i < half; ++i) {
     const float freq = (float)lf::jsmath::exp((float)(-scale * i));
@@ -248,22 +253,51 @@ inline Weights readWeights(const string& dir, const std::set<string>& wanted) {
   char line[1024], kind[8], name[512];
   long long off, len;
   vector<std::pair<string, std::pair<long long, long long>>> keep;
+  std::set<string> seen;
   size_t total = 0;
+  const string binPath = dir + "/model.bin";
+  FILE* bin = fopen(binPath.c_str(), "rb");
+  if (!bin) { fclose(idx); fprintf(stderr, "no %s\n", binPath.c_str()); exit(1); }
+  if (fseek(bin, 0, SEEK_END) != 0) {
+    fclose(idx); fclose(bin);
+    fprintf(stderr, "cannot seek %s\n", binPath.c_str());
+    exit(1);
+  }
+  const long binBytesLong = ftell(bin);
+  if (binBytesLong < 0) {
+    fclose(idx); fclose(bin);
+    fprintf(stderr, "cannot size %s\n", binPath.c_str());
+    exit(1);
+  }
+  const uint64_t binFloats = (uint64_t)binBytesLong / 4;
   while (fgets(line, sizeof line, idx)) {
     if (sscanf(line, "%7s %511s %lld %lld", kind, name, &off, &len) != 4) continue;
     if (kind[0] != 't' || !wanted.count(name)) continue;
+    if (off < 0 || len < 0 || !seen.insert(name).second) {
+      fclose(idx); fclose(bin);
+      fprintf(stderr, "invalid or duplicate weight entry %s in %s/model.idx\n", name, dir.c_str());
+      exit(1);
+    }
+    const uint64_t uoff = (uint64_t)off, ulen = (uint64_t)len;
+    if (uoff > binFloats || ulen > binFloats - uoff ||
+        uoff > (uint64_t)std::numeric_limits<long>::max() / 4 ||
+        ulen > (uint64_t)(std::numeric_limits<size_t>::max() / 4) - (uint64_t)total) {
+      fclose(idx); fclose(bin);
+      fprintf(stderr, "%s runs past %s\n", name, binPath.c_str());
+      exit(1);
+    }
     keep.push_back({name, {off, len}});
-    total += (size_t)len;
+    total += (size_t)ulen;
   }
   fclose(idx);
   w.blob.resize(total);
-  FILE* bin = fopen((dir + "/model.bin").c_str(), "rb");
-  if (!bin) { fprintf(stderr, "no %s/model.bin\n", dir.c_str()); exit(1); }
   size_t at = 0;
   for (const auto& [n, where] : keep) {
-    if (fseek(bin, where.first * 4, SEEK_SET) != 0 ||
-        fread(w.blob.data() + at, 4, (size_t)where.second, bin) != (size_t)where.second) {
-      fprintf(stderr, "%s runs past %s/model.bin\n", n.c_str(), dir.c_str());
+    if (where.second > 0 &&
+        (fseek(bin, (long)(where.first * 4), SEEK_SET) != 0 ||
+         fread(w.blob.data() + at, 4, (size_t)where.second, bin) != (size_t)where.second)) {
+      fclose(bin);
+      fprintf(stderr, "%s runs past %s\n", n.c_str(), binPath.c_str());
       exit(1);
     }
     w.index[n] = {at, (size_t)where.second};
@@ -632,6 +666,7 @@ inline vector<float> condFeatures(const Batch& b, const Config& cfg, const Weigh
 /** `pairFeatures` (`nn.pair_repr_builder.init_repr_factory`): `[n * n, 107]`. */
 inline vector<float> pairFeatures(const Batch& b, const Config& cfg, const vector<float>& caNm,
                                   bool skipDists, int& dimOut) {
+  if (cfg.xtPairDistDim < 3) throw std::runtime_error("xt_pair_dist_dim must be >= 3");
   const int n = b.n;
   vector<float> limits(cfg.xtPairDistDim - 1);
   for (int k = 0; k < cfg.xtPairDistDim - 1; ++k) {
@@ -1092,8 +1127,9 @@ struct Dir {
   FILE* bin = nullptr;
   size_t offset = 0;
   explicit Dir(const string& p) : path(p) {
-    string cmd = "mkdir -p '" + p + "'";
-    if (system(cmd.c_str()) != 0) { fprintf(stderr, "cannot make %s\n", p.c_str()); exit(1); }
+    std::error_code ec;
+    if (!p.empty()) std::filesystem::create_directories(p, ec);
+    if (p.empty() || ec || !std::filesystem::is_directory(p, ec)) { fprintf(stderr, "cannot make %s\n", p.c_str()); exit(1); }
     bin = fopen((p + "/model.bin").c_str(), "wb");
     if (!bin) { fprintf(stderr, "cannot write %s/model.bin\n", p.c_str()); exit(1); }
   }
@@ -1417,6 +1453,14 @@ inline void remapBasepairSources(vector<atoms::AtomArray>& parts) {
   }
 }
 
+static string conditionGroup(const lf::Json& group, const string& key) {
+  if (group.isString()) return group.s;
+  if (group.isNumber() && std::isfinite(group.n) && std::trunc(group.n) == group.n &&
+      group.n >= -9007199254740992.0 && group.n <= 9007199254740992.0)
+    return std::to_string((long long)group.n);
+  throw std::runtime_error(key + ": condition group must be a string or an integer in [-2^53, 2^53]");
+}
+
 int run(int argc, char** argv) try {
   lf::canonicalWeightsArgs(argc, argv);   // (--int8= and --bundle=: --weights='s old names)
   using lf::Json;
@@ -1533,9 +1577,9 @@ int run(int argc, char** argv) try {
                 const Json* sel = e.get("select");
                 if (sel && sel->isString()) entry.select = sel->s;
                 const Json* grp = e.get("group");
-                if (grp && !Json::absent(grp)) {
+                if (grp) {
                   entry.hasGroup = true;
-                  entry.group = grp->isString() ? grp->s : std::to_string((long long)grp->n);
+                  entry.group = conditionGroup(*grp, key);
                 }
                 list.push_back(entry);
               }
@@ -1938,10 +1982,24 @@ int run(int argc, char** argv) try {
   cfg.featsCondSeq = strings(nn->get("feats_cond_seq"));
   cfg.featsPairRepr = strings(nn->get("feats_pair_repr"));
   cfg.featsPairCond = strings(nn->get("feats_pair_cond"));
-  cfg.seqSepDim = (int)num("seq_sep_dim", 64);
-  cfg.xtPairDistDim = (int)num("xt_pair_dist_dim", 30);
+  const double seqSepRaw = num("seq_sep_dim", 64);
+  const double distDimRaw = num("xt_pair_dist_dim", 30);
+  if (!std::isfinite(seqSepRaw) || seqSepRaw != std::floor(seqSepRaw) || seqSepRaw < 1 || seqSepRaw > 100000) {
+    fprintf(stderr, "%s: seq_sep_dim must be an integer in [1, 100000]\n", configPath.c_str());
+    return 1;
+  }
+  if (!std::isfinite(distDimRaw) || distDimRaw != std::floor(distDimRaw) || distDimRaw < 3 || distDimRaw > 100000) {
+    fprintf(stderr, "%s: xt_pair_dist_dim must be an integer in [3, 100000]\n", configPath.c_str());
+    return 1;
+  }
+  cfg.seqSepDim = (int)seqSepRaw;
+  cfg.xtPairDistDim = (int)distDimRaw;
   cfg.xtPairDistMin = num("xt_pair_dist_min", 0.1);
   cfg.xtPairDistMax = num("xt_pair_dist_max", 3.0);
+  if (!std::isfinite(cfg.xtPairDistMin) || !std::isfinite(cfg.xtPairDistMax)) {
+    fprintf(stderr, "%s: xt_pair_dist_min/max must be finite\n", configPath.c_str());
+    return 1;
+  }
 
   // The job. `--length=N` is one unconditioned segment, the shape the exporter's own flag makes.
   string contig;
@@ -2150,14 +2208,20 @@ int run(int argc, char** argv) try {
         double tail = m.schedule.tailSteps, mult = m.schedule.tailMult;
         num(sc, "tail_steps", tail);
         num(sc, "tail_step_multiplier", mult);
-        if (tail != 0 && (mult != std::floor(mult) || mult < 2)) {
-          fprintf(stderr, "tail_step_multiplier must be an integer >= 2\n");
+        if (!std::isfinite(tail) || tail < 0 || tail != std::floor(tail) || tail > 1e9) {
+          fprintf(stderr, "tail_steps must be a non-negative integer <= 1e9\n");
           return 1;
         }
-        if (tail != 0 && !(tail >= 1)) { fprintf(stderr, "tail_steps must be positive\n"); return 1; }
-        if (tail * mult > 1e9) { fprintf(stderr, "tail_steps or tail_step_multiplier is too large\n"); return 1; }
-        m.schedule.tailSteps = (int)tail;
-        m.schedule.tailMult = (int)mult;
+        if (tail != 0) {
+          if (!std::isfinite(mult) || mult != std::floor(mult) || mult < 2 || mult > 1e9 || tail * mult > 1e9) {
+            fprintf(stderr, "tail_step_multiplier must be an integer >= 2 and tail_steps * tail_step_multiplier <= 1e9\n");
+            return 1;
+          }
+          m.schedule.tailSteps = (int)tail;
+          m.schedule.tailMult = (int)mult;
+        } else {
+          m.schedule.tailSteps = 0;
+        }
         const Json* gt = mj->get("gt");
         str(gt, "mode", m.gt.mode);
         num(gt, "p", m.gt.p);
@@ -2205,9 +2269,9 @@ int run(int argc, char** argv) try {
               const Json* sel = e.get("select");
               if (sel && sel->isString()) entry.select = sel->s;
               const Json* grp = e.get("group");
-              if (grp && !Json::absent(grp)) {
+              if (grp) {
                 entry.hasGroup = true;
-                entry.group = grp->isString() ? grp->s : std::to_string((long long)grp->n);
+                entry.group = conditionGroup(*grp, key);
               }
               entries.push_back(entry);
             }
@@ -2845,18 +2909,23 @@ int run(int argc, char** argv) try {
   {
     const string components = componentDefinitions(inputBlocks);
     if (!components.empty()) {
-      FILE* f = fopen((gen + "/input-components.cif").c_str(), "w");
-      fwrite(components.data(), 1, components.size(), f);
-      fclose(f);
+      const string compPath = gen + "/input-components.cif";
+      FILE* f = fopen(compPath.c_str(), "w");
+      if (!f) throw std::runtime_error("cannot write " + compPath);
+      const size_t wrote = fwrite(components.data(), 1, components.size(), f);
+      if (fclose(f) != 0 || wrote != components.size()) throw std::runtime_error("failed writing " + compPath);
     }
   }
   {
-    FILE* f = fopen((gen + "/names.txt").c_str(), "w");
+    const string namesPath = gen + "/names.txt";
+    FILE* f = fopen(namesPath.c_str(), "w");
+    if (!f) throw std::runtime_error("cannot write " + namesPath);
     for (int a = 0; a < 37; ++a) fprintf(f, a ? " %s" : "%s", tables::ATOM37_NAMES[a]);
     fprintf(f, "\n");
     for (int t = 0; t < tables::N_TOKENS; ++t) fprintf(f, t ? " %s" : "%s", tables::TOKENS[t]);
     fprintf(f, "\n");
-    fclose(f);
+    const bool bad = ferror(f) != 0;
+    if (fclose(f) != 0 || bad) throw std::runtime_error("failed writing " + namesPath);
   }
   printf("%s: %d steps, %.1f MB\n", gen.c_str(), steps, g.offset * 4 / 1e6);
   return 0;

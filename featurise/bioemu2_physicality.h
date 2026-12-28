@@ -112,7 +112,7 @@ struct Protein {
       res.push_back((int)residueIdx[i].n);chain.push_back(c);
       position.push_back(model ? integer(model->a[i],"physicality model residue",INT32_MIN) : res.back());
       int z=integer(elemArr[i],"physicality element");
-      if(z>(int)elementSymbols().size()) throw std::runtime_error("Invalid physicality element");
+      if(z < 0 || (size_t)z > elementSymbols().size()) throw std::runtime_error("Invalid physicality element");
       elements.push_back(z ? elementSymbols()[z-1] : "X");
     }
     auto edges=[&](const char* key) {

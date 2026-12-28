@@ -16,6 +16,11 @@ template <class F> static void rejects(F fn, const string& field) {
 }
 
 int main() {
+  for (const string& value : {"-9007199254740992", "0", "9007199254740992"})
+    assert(featurise::conditionGroup(lf::parseJson(value), "coordinate") == value);
+  assert(featurise::conditionGroup(lf::parseJson(R"("named")"), "coordinate") == "named");
+  for (const auto value : {"9007199254740994", "-1e30", "0.5", "true", "null", "[]", "{}"})
+    rejects([&] { featurise::conditionGroup(lf::parseJson(value), "coordinate"); }, "condition group");
   const string text =
       "DaTa_Ex\nLoOp_\n_ATOM_SITE.LABEL_ATOM_ID\n_atom_SITE.Label_ASYM_id\n"
       "_ATOM_SITE.CARTN_X\n_atom_site.cartn_y\n_Atom_Site.Cartn_Z\n_atom_site.pdbx_pdb_MODEL_num\n"

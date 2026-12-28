@@ -49,8 +49,17 @@ struct Param {
       case CONST: return value;
       // (Math.exp is V8's fdlibm and std::exp glibc's: they can differ in the last place, which the fround after
       // every resolve - stepParameters - all but always removes)
-      case EXPONENTIAL: return alpha != 0 ? start + ((end - start) * (std::exp(alpha * t) - 1)) / (std::exp(alpha) - 1)
-                                          : start + (end - start) * t;
+      case EXPONENTIAL: {
+        if (alpha == 0.0) return start + (end - start) * t;
+        const double ea = std::exp(alpha);
+        if (!std::isfinite(ea)) {
+          const double em = std::exp(-alpha);
+          return start + ((end - start) * (std::exp(alpha * (t - 1.0)) - em)) / (1.0 - em);
+        }
+        const double denom = std::expm1(alpha);
+        if (denom == 0.0) return start + (end - start) * t;
+        return start + ((end - start) * std::expm1(alpha * t)) / denom;
+      }
       case PIECEWISE: { size_t i = 0; while (i < thresholds.size() && t > thresholds[i]) ++i; return values.at(i); }
       case LINEAR:
         return t > startT || t < endT ? 0.0
@@ -173,8 +182,18 @@ inline std::pair<double, double> geometryBounds(const double* ref, double tolera
 
 // the bonded-pair keys a * nPad + b as each a's sorted b's, so the overlap loop walks them beside its sorted pairs
 inline void exclusionsOf(const std::unordered_set<long long>& keys, int nPad, std::vector<std::vector<int>>& out) {
+  if (nPad <= 0) {
+    if (!keys.empty()) throw std::runtime_error("steer: exclusion key with non-positive nPad");
+    out.clear();
+    return;
+  }
   out.assign(nPad, {});
-  for (long long k : keys) out[k / nPad].push_back((int)(k % nPad));
+  for (long long k : keys) {
+    if (k < 0) throw std::runtime_error("steer: negative exclusion key");
+    const long long a = k / nPad, b = k % nPad;
+    if (a >= nPad || b >= nPad) throw std::runtime_error("steer: exclusion key out of bounds");
+    out[(size_t)a].push_back((int)b);
+  }
   for (auto& v : out) std::sort(v.begin(), v.end());
 }
 inline void exclusions(Tables& t) {
@@ -238,16 +257,30 @@ template <class G>
 inline double dihedral(const double* c, int i, int j, int k, int l, double* grad, G gFn) {
   V rij = sub(c, i, j), rkj = sub(c, k, j), rkl = sub(c, k, l);
   V n1 = cross(rij, rkj), n2 = cross(rkj, rkl), m = cross(n1, n2);
-  double L = std::sqrt(dot(rkj, rkj));
-  double sin = dot(rkj, m) / L, cos = dot(n1, n2);
-  double theta = lf::jsmath::atan2(sin, cos);
+  double rkj2 = dot(rkj, rkj);
+  double L = std::sqrt(rkj2);
+  double n1sq = dot(n1, n1), n2sq = dot(n2, n2);
+  double sin = L > 0.0 ? dot(rkj, m) / L : 0.0;
+  double cos = dot(n1, n2);
+  double denom = sin * sin + cos * cos;
+  if (!std::isfinite(L) || !std::isfinite(n1sq) || !std::isfinite(n2sq) ||
+      !std::isfinite(sin) || !std::isfinite(cos) || !std::isfinite(denom)) {
+    const double nanv = std::numeric_limits<double>::quiet_NaN();
+    (void)gFn(nanv);
+    if (grad) {
+      for (int idx : {i, j, k, l})
+        for (int q = 0; q < 3; ++q) grad[idx * 3 + q] = nanv;
+    }
+    return nanv;
+  }
+  double theta = (L > 0.0 && denom > 0.0) ? lf::jsmath::atan2(sin, cos) : 0.0;
   double g = gFn(theta);
-  if (grad && g != 0) {
-    double denom = sin * sin + cos * cos;
+  const double L3 = L * L * L;
+  if (grad && g != 0 && L3 > 0.0 && std::isfinite(L3) && denom > 0.0) {
     double gs = (g * cos) / denom, gc = (-g * sin) / denom;
     V gn1 = scale(n2, gc), gn2 = scale(n1, gc);
     V grkj = {m[0] * gs / L, m[1] * gs / L, m[2] * gs / L};
-    double proj = (gs * dot(rkj, m)) / (L * L * L);
+    double proj = (gs * dot(rkj, m)) / L3;
     grkj = {grkj[0] - proj * rkj[0], grkj[1] - proj * rkj[1], grkj[2] - proj * rkj[2]};
     V gm = scale(rkj, gs / L);
     V a = cross(n2, gm), b = cross(gm, n1);
@@ -402,8 +435,11 @@ inline double energy(const std::string& kind, int i, const double* c, const Tabl
     const bool same = kind == "IntraChainVDWOverlapPotential";
     const auto& eligible = same ? t.polyMask : t.interMask;
     const auto& ex = same ? t.polyEx : t.interEx;
-    const double s = 1.0 - P("buffer");
-    if (std::isfinite(s) && s <= 0) return 0;  // nonnegative radii: the minimum cannot exceed any distance
+    const double buf = P("buffer");
+    if (!std::isfinite(buf)) throw std::runtime_error("steer: non-finite VDW buffer");
+    const double s = 1.0 - buf;
+    if (!std::isfinite(s)) throw std::runtime_error("steer: non-finite VDW scale");
+    if (s <= 0) return 0;  // nonnegative radii: the minimum cannot exceed any distance
     double maxR = 0;
     for (int a = 0; a < nPad; ++a) if (eligible[a]) maxR = std::max(maxR, radius[a]);
     static thread_local std::vector<std::pair<int, int>> pairs;

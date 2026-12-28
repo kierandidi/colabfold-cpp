@@ -6,6 +6,7 @@
 #include <map>
 #include <array>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -20,7 +21,11 @@ namespace lf {
 // uniformFrom(seed): an LCG, exact in 64-bit integers as JavaScript's doubles are exact below 2^53
 struct Uniform {
   uint64_t state;
-  explicit Uniform(double seed) : state((uint64_t)(int64_t)seed & 0xFFFFFFFFu) {}
+  explicit Uniform(double seed) {
+    if (!std::isfinite(seed)) throw std::runtime_error("seed must be finite");
+    const double r = std::fmod(std::trunc(seed), 4294967296.0);
+    state = (uint64_t)(int64_t)r & 0xFFFFFFFFu;
+  }
   double operator()() {
     state = (state * 1664525u + 1013904223u) & 0xFFFFFFFFu;
     return (double)(state + 1) / 4294967297.0;
@@ -559,7 +564,8 @@ inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::
       if (ranges.empty() || chain != last) ranges.push_back({c, c});
       ranges.back().to = c + 1; last = chain;
     }
-    const int nPaired = std::min(paired.a.depth, maxPaired);   // (its own query, row 0, included: create_paired's truncate)
+    // Only a block with paired hits contributes its query below the batch's own query.
+    const int nPaired = paired.a.depth > 1 ? std::min(paired.a.depth, maxPaired) : 0;
     MsaRows out;
     auto push = [&](const std::string& seq, const std::vector<int>& del) {
       std::vector<int8_t> codes(seq.size());
@@ -613,7 +619,11 @@ inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::
   // AF3's pairing rule (msa-features.js): no paired MSA without it; with it each chain's unpaired rows that repeat its
   // query or a paired row go. Protenix's / OpenDDE's unpaired MSA carries their paired rows by design and is left as is
   Parsed pairedRows = pairing == 0 && !protenixUnpairedMsa ? Parsed{} : paired;
-  const bool resolved = pairing == 1 && unpaired.ok && !protenixUnpairedMsa;
+  // When `protenixUnpairedMsa` is set, real alignments are rebuilt by `applyProtenixMsa`. On a query-only
+  // heteromer (no paired rows beyond the query and only the query in `unpairedMsa`), `applyProtenixMsa`
+  // leaves the batch untouched, so AF3's overlap resolution must still drop the duplicate query row.
+  const bool queryOnlyUnpaired = unpaired.ok && unpaired.a.depth == 1 && (!pairedRows.ok || pairedRows.a.depth <= 1);
+  const bool resolved = pairing == 1 && unpaired.ok && (!protenixUnpairedMsa || queryOnlyUnpaired);
   if (resolved && pairedRows.ok) pairedRows.a = pairedByHits(pairedRows.a, chainOfColumn);
   if (resolved) {
     auto keyOf = [&](const std::string& aligned, int from, int to) {

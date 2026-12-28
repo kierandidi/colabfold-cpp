@@ -243,6 +243,7 @@ inline void applyProcessFlags(const Args& args) {
 // an output's folder, made before any folding starts (colabfold-cuda#6): a --out or --batch line naming a folder that
 // did not exist used to fail only when the first sample was written, after a seed's folding, with a crash
 inline void outputFolder(const std::string& out) {
+  if (out == "/dev/null") return;
   size_t slash = out.find_last_of('/');
   if (slash == std::string::npos || slash == 0) return;          // the working directory, or /
   std::string dir = out.substr(0, slash);
@@ -296,10 +297,10 @@ inline std::string tempDir() {
 
 // an input's searched alignment, if it has one, copied beside its structure: <out>.a3m
 inline void keepSearched(const std::string& dir, const std::string& out) {
-  if (!fetch::exists(dir + "/search.a3m")) return;
+  if (out == "/dev/null" || !fetch::exists(dir + "/search.a3m")) return;
   const bool structure = out.size() > 4 && (out.substr(out.size() - 4) == ".pdb" || out.substr(out.size() - 4) == ".cif");
   const std::string to = (structure ? out.substr(0, out.size() - 4) : out) + ".a3m";
-  const std::string cp = "cp " + search::shellQuote(dir + "/search.a3m") + " " + search::shellQuote(to);
+  const std::string cp = "cp -- " + search::shellQuote(dir + "/search.a3m") + " " + search::shellQuote(to);
   if (system(cp.c_str()) == 0) fprintf(stderr, "the searched alignment -> %s\n", to.c_str());
 }
 
@@ -312,9 +313,9 @@ inline std::atomic<bool> FEATURISED{false};
 inline void removeInputDir(bool abandoned = false) {
   if (CLEAN_DIR.empty()) return;
   const std::string parent = search::shellQuote(CLEAN_DIR.substr(0, CLEAN_DIR.rfind('/')));
-  const std::string rm = abandoned ? "(while kill -0 " + std::to_string(getpid()) + " 2>/dev/null; do sleep 0.05; done; rm -rf " +
+  const std::string rm = abandoned ? "(while kill -0 " + std::to_string(getpid()) + " 2>/dev/null; do sleep 0.05; done; rm -rf -- " +
                                          parent + ") >/dev/null 2>&1 &"
-                                   : "rm -rf " + parent;
+                                   : "rm -rf -- " + parent;
   if (system(rm.c_str())) {}
 }
 // 🔴 A FEATURISER STILL RUNNING AT EXIT IS ABANDONED, NEVER WAITED FOR. The tables it builds on first use (the dialects,

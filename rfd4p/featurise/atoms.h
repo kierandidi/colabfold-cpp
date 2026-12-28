@@ -13,6 +13,7 @@
 #include "cif.h"
 #include "bcif.h"
 #include "fresh.h"
+#include <cerrno>
 #include <type_traits>
 
 namespace rfd4p {
@@ -520,9 +521,14 @@ inline void realizeExpandableSegments(AtomArray& a, PipelineRng& prng,
   }
   if (sentinels.empty()) return;
 
+  constexpr int MAX_EXPANDABLE_SEG_LEN = 100000;
   vector<int> lengths;
   for (size_t k = 0; k < sentinels.size(); ++k) {
     const int lo = segMin->second[sentinels[k]], hi = segMax->second[sentinels[k]];
+    if (lo < 0 || hi < lo || hi > MAX_EXPANDABLE_SEG_LEN) {
+      throw std::runtime_error("expandable segment bounds [" + std::to_string(lo) + ", " + std::to_string(hi) +
+                               "] out of supported range [0, " + std::to_string(MAX_EXPANDABLE_SEG_LEN) + "]");
+    }
     if (k < given.size()) {
       if (given[k] < lo || given[k] > hi) {
         fprintf(stderr, "segment length %d outside [%d, %d] for sentinel %zu\n", given[k], lo, hi,
@@ -676,7 +682,8 @@ inline void annotateCovalentModificationsAndAtomize(AtomArray& a) {
     const string& an1 = a.site.atomName[b.u];
     const string& an2 = a.site.atomName[b.v];
     const bool sameChain = a.ids.chainIid[b.u] == a.ids.chainIid[b.v];
-    const bool adjacent = std::abs(a.site.resId[b.u] - a.site.resId[b.v]) == 1;
+    const int64_t resDiff = (int64_t)a.site.resId[b.u] - (int64_t)a.site.resId[b.v];
+    const bool adjacent = resDiff == 1 || resDiff == -1;
     const bool peptide = sameChain && adjacent && a.isProtein[b.u] && a.isProtein[b.v] &&
                          ((an1 == "C" && an2 == "N") || (an1 == "N" && an2 == "C"));
     const bool phosphodiester =
@@ -945,12 +952,15 @@ inline vector<vector<string>> parseOperationExpression(const string& expression)
     size_t at = 0;
     while ((at = expression.find('(', at)) != string::npos) {
       const size_t close = expression.find(')', at);
+      if (close == string::npos) throw std::runtime_error("Unclosed '(' in oper_expression: " + expression);
       groups.push_back(expression.substr(at + 1, close - at - 1));
       at = close;
     }
   } else {
     groups.push_back(expression);
   }
+  constexpr long long MAX_RANGE = 65536;
+  constexpr size_t MAX_OPS = 65536;
   vector<vector<string>> ops = {{}};
   for (const string& g : groups) {
     vector<string> items;
@@ -964,15 +974,31 @@ inline vector<vector<string>> parseOperationExpression(const string& expression)
       bool range = dash != string::npos && dash > 0 && dash + 1 < item.size();
       for (size_t k = 0; range && k < item.size(); ++k) range = k == dash || isdigit((unsigned char)item[k]);
       if (range) {
-        for (int v = atoi(item.substr(0, dash).c_str()); v <= atoi(item.substr(dash + 1).c_str()); ++v) {
-          items.push_back(std::to_string(v));
+        auto parseEnd = [&](const string& s) -> long long {
+          errno = 0;
+          char* end = nullptr;
+          const long long v = strtoll(s.c_str(), &end, 10);
+          if (end != s.c_str() + s.size() || errno == ERANGE)
+            throw std::runtime_error("Invalid oper_expression range: " + item);
+          return v;
+        };
+        const long long lo = parseEnd(item.substr(0, dash));
+        const long long hi = parseEnd(item.substr(dash + 1));
+        if (lo > hi || hi - lo > MAX_RANGE)
+          throw std::runtime_error("oper_expression range out of bounds: " + item);
+        for (long long d = 0; d <= hi - lo; ++d) {
+          if (items.size() >= MAX_OPS) throw std::runtime_error("oper_expression expands to too many operations");
+          items.push_back(std::to_string(lo + d));
         }
       } else {
+        if (items.size() >= MAX_OPS) throw std::runtime_error("oper_expression expands to too many operations");
         items.push_back(item);
       }
       if (comma == string::npos) break;
       from = comma + 1;
     }
+    if (!items.empty() && ops.size() > MAX_OPS / items.size())
+      throw std::runtime_error("oper_expression expands to too many operations");
     vector<vector<string>> next;
     for (const auto& op : ops) {
       for (const string& it : items) {
@@ -1963,11 +1989,15 @@ inline TokenBondFeatures computeTokenBondFeatures(const AtomArray& a, int pathLe
         for (size_t m = 0; m + 1 < members.size(); ++m) {
           const int prevRes = members[m], nextRes = members[m + 1];
           if (findComp(prevRes) == findComp(nextRes)) continue;
-          const int gap = std::max(resIds[nextRes] - resIds[prevRes], 1);
+          const int64_t diff = (int64_t)resIds[nextRes] - (int64_t)resIds[prevRes];
+          const int64_t gap = diff > 1 ? diff : 1;
           unionComp(prevRes, nextRes);
-          const int nFillers = gap - 1;
-          if (nFillers <= 0) continue;
+          const int64_t rawFillers = gap - 1;
+          if (rawFillers <= 0) continue;
           if (resStarts[prevRes + 1] != resStarts[nextRes]) continue;
+          // Any bridge longer than pathLengthCutoff + 1 yields the same cutoff + 1 distance in BFS.
+          const int maxFillers = std::max(pathLengthCutoff, 0) + 1;
+          const int nFillers = (int)std::min<int64_t>(rawFillers, (int64_t)maxFillers);
           const int firstV = nextVirtual;
           for (int f = 0; f < nFillers - 1; ++f) {
             allTok1.push_back(nextVirtual + f);

@@ -71,7 +71,8 @@ void coordinateTargets(const fs::path& dir) {
         check(!sites.count("auth_atom_id"), "added an absent author column");
       } else {
         check(sites.at("auth_atom_id") == sites.at("label_atom_id"), context + " derived names");
-        check(parseCifAtoms(source).at(1).name == alias, context + " external template");
+        // Missing mmCIF author values ("." / "?") fall back to label_atom_id in parseCifAtoms (W5P-09).
+        check(parseCifAtoms(source).at(1).name == (alias == "?" ? "CA" : alias), context + " external template");
         const auto original = input::cif(input::read(dir / "annotation_source.cif"));
         check(original.at("atom_site").at("auth_atom_id").at(1) == alias, context + " source names");
       }

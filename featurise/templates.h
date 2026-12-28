@@ -8,6 +8,7 @@
 #include <array>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -137,6 +138,10 @@ inline std::map<std::string, std::string> chosenAltLocs(const std::vector<AltAto
 inline TemplateStructure chainResidues(const std::string& text, const std::string* chain, const TemplatePolicy& policy = {}) {
   struct A { std::array<double, 3> p; std::string name; bool hasChain; char chain; std::string resName, residue; double b; bool hetero; std::string alt; double occ; };
   std::vector<A> atoms;
+  auto parseField = [](const std::string& raw) -> double {
+    std::string trimmed = trimWs(raw);
+    return trimmed.empty() ? NAN : jsNumberOf(trimmed);
+  };
   size_t start = 0;
   while (start <= text.size()) {
     size_t end = text.find('\n', start);
@@ -145,14 +150,11 @@ inline TemplateStructure chainResidues(const std::string& text, const std::strin
     start = end + 1;
     auto slice = [&](size_t a, size_t b) { return a >= line.size() ? std::string() : line.substr(a, b - a); };
     std::string record = slice(0, 6);
+    if (record == "ENDMDL" && !atoms.empty()) break;
     if (record != "ATOM  " && record != "HETATM") { if (end == text.size()) break; continue; }
     // (a blank coordinate column is no position: read as Number("") it was 0, and the atom sat at the origin. Skipped, as
     // an mmCIF's "?" is in residuesFromCif - a record cut short before the columns too)
-    if (trimWs(slice(30, 38)).empty() || trimWs(slice(38, 46)).empty() || trimWs(slice(46, 54)).empty()) {
-      if (end == text.size()) break;
-      continue;
-    }
-    double x = jsNumberOf(slice(30, 38)), y = jsNumberOf(slice(38, 46)), z = jsNumberOf(slice(46, 54));
+    double x = parseField(slice(30, 38)), y = parseField(slice(38, 46)), z = parseField(slice(46, 54));
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) { if (end == text.size()) break; continue; }
     A a;
     a.p = {x, y, z};
@@ -160,11 +162,11 @@ inline TemplateStructure chainResidues(const std::string& text, const std::strin
     a.hasChain = line.size() > 21; a.chain = a.hasChain ? line[21] : 0;
     a.resName = trimWs(slice(17, 20));
     a.residue = trimWs(slice(22, 27));
-    double b = jsNumberOf(slice(60, 66));
+    double b = parseField(slice(60, 66));
     a.b = std::isfinite(b) ? b : 0;
     a.hetero = record == "HETATM";
     a.alt = line.size() > 16 ? trimWs(std::string(1, line[16])) : "";
-    double occ = jsNumberOf(slice(54, 60));
+    double occ = parseField(slice(54, 60));
     a.occ = std::isfinite(occ) ? occ : 1;
     atoms.push_back(a);
     if (end == text.size()) break;
@@ -214,39 +216,20 @@ inline TemplateStructure chainResidues(const std::string& text, const std::strin
 }
 
 namespace cif_detail {
-inline bool ciStartsWith(std::string_view s, std::string_view pfx) {
-  if (s.size() < pfx.size()) return false;
-  for (size_t i = 0; i < pfx.size(); ++i)
-    if (std::tolower((unsigned char)s[i]) != std::tolower((unsigned char)pfx[i])) return false;
-  return true;
-}
 inline bool ciEq(std::string_view s, std::string_view rhs) {
   return s.size() == rhs.size() && ciStartsWith(s, rhs);
 }
-inline std::string_view trimView(std::string_view s) {
-  size_t a = 0, b = s.size();
-  while (a < b && std::isspace((unsigned char)s[a])) ++a;
-  while (b > a && std::isspace((unsigned char)s[b - 1])) --b;
-  return s.substr(a, b - a);
-}
-inline std::string_view nextRawLine(std::string_view text, size_t& pos) {
-  const size_t n = text.size();
-  size_t e = text.find('\n', pos);
-  if (e == std::string_view::npos) e = n;
-  std::string_view line = text.substr(pos, e - pos);
-  pos = e < n ? e + 1 : n + 1;
-  return line;
-}
-inline std::string_view nextLine(std::string_view text, size_t& pos) {
-  return trimView(nextRawLine(text, pos));
-}
-// Advance past a CIF 1.1 semicolon-delimited text field (§17-18) whose opening column-1 ';' line was just consumed.
-inline void skipTextField(std::string_view text, size_t& pos) {
-  const size_t n = text.size();
-  while (pos <= n) {
-    std::string_view raw = nextRawLine(text, pos);
-    if (!raw.empty() && raw[0] == ';') break;
+inline size_t ciFind(std::string_view hay, std::string_view needle) {
+  if (needle.empty()) return 0;
+  if (hay.size() < needle.size()) return std::string_view::npos;
+  const int first = std::tolower((unsigned char)needle[0]);
+  for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+    if (std::tolower((unsigned char)hay[i]) == first && ciStartsWith(hay.substr(i), needle)) return i;
   }
+  return std::string_view::npos;
+}
+inline bool ciContains(std::string_view hay, std::string_view needle) {
+  return ciFind(hay, needle) != std::string_view::npos;
 }
 // The data_ block containing the first _atom_site loop (or all of text when there is no data_ header).
 inline std::string_view firstAtomSiteBlock(std::string_view text) {
@@ -264,21 +247,9 @@ inline std::string_view firstAtomSiteBlock(std::string_view text) {
       blockStart = lineStart;
       continue;
     }
-    if (foundAtomSite || !ciEq(line, "loop_")) continue;
-    bool firstCol = true;
-    while (pos <= n) {
-      const size_t saved = pos;
-      std::string_view hr = nextRawLine(text, pos);
-      if (!hr.empty() && hr[0] == ';') { pos = saved; break; }
-      std::string_view h = trimView(hr);
-      if (h.empty() || h[0] != '_') { pos = saved; break; }
-      if (firstCol) {
-        firstCol = false;
-        size_t sp = 0;
-        while (sp < h.size() && !std::isspace((unsigned char)h[sp])) ++sp;
-        if (h.substr(0, sp).compare(0, 11, "_atom_site.") == 0) foundAtomSite = true;
-      }
-    }
+    std::vector<std::string_view> columns;
+    if (!foundAtomSite && loopColumns(text, raw, pos, columns) && !columns.empty())
+      foundAtomSite = ciStartsWith(columns.front(), "_atom_site.");
   }
   return foundAtomSite ? text.substr(blockStart) : text;
 }
@@ -313,6 +284,7 @@ inline void splitFields(std::string_view line, std::vector<std::string_view>& ou
   while (i < n) {
     unsigned char c = (unsigned char)line[i];
     if (std::isspace(c)) { ++i; continue; }
+    if (c == '#') break;
     if (c == '\'' || c == '"') {
       size_t close = line.find((char)c, i + 1);
       while (close != std::string_view::npos && close + 1 < n && !std::isspace((unsigned char)line[close + 1]))
@@ -409,7 +381,7 @@ struct CifAtom {
   std::string name, altLoc, resName, chain, labelChain, entity, number, key;
   double labelSeq, x, y, z, occupancy;
 };
-inline std::vector<CifAtom> parseCifAtoms(const std::string& text) {
+inline std::vector<CifAtom> parseCifAtoms(const std::string& text, bool keepNonFinite = false) {
   std::vector<CifAtom> atoms;
   const size_t n = text.size();
   size_t pos = 0;
@@ -418,25 +390,14 @@ inline std::vector<CifAtom> parseCifAtoms(const std::string& text) {
   while (pos <= n) {
     std::string_view raw = cif_detail::nextRawLine(text, pos);
     if (!raw.empty() && raw[0] == ';') { cif_detail::skipTextField(text, pos); continue; }
-    std::string_view t = cif_detail::trimView(raw);
-    if (!cif_detail::ciEq(t, "loop_")) continue;
     std::vector<std::string_view> columns;
-    while (pos <= n) {
-      size_t saved = pos;
-      std::string_view hr = cif_detail::nextRawLine(text, pos);
-      if (!hr.empty() && hr[0] == ';') { pos = saved; break; }
-      std::string_view h = cif_detail::trimView(hr);
-      if (h.empty() || h[0] != '_') { pos = saved; break; }
-      size_t sp = 0;
-      while (sp < h.size() && !std::isspace((unsigned char)h[sp])) ++sp;
-      columns.push_back(h.substr(0, sp));
-    }
-    if (columns.empty() || columns[0].compare(0, 11, "_atom_site.") != 0) continue;
+    if (!cif_detail::loopColumns(text, raw, pos, columns)) continue;
+    if (columns.empty() || !cif_detail::ciStartsWith(columns[0], "_atom_site.")) continue;
     auto findCol = [&](std::string_view suffix) -> int {
       for (size_t k = 0; k < columns.size(); ++k) {
         std::string_view c = columns[k];
-        size_t at = c.find("_atom_site.");
-        if (at != std::string_view::npos && c.substr(at + 11) == suffix) return (int)k;
+        size_t at = cif_detail::ciFind(c, "_atom_site.");
+        if (at != std::string_view::npos && cif_detail::ciEq(c.substr(at + 11), suffix)) return (int)k;
       }
       return -1;
     };
@@ -460,51 +421,102 @@ inline std::vector<CifAtom> parseCifAtoms(const std::string& text) {
     const size_t ncols = columns.size();
     bool haveFirst = false;
     std::string firstModel;
+    std::vector<std::string> pending;
+    size_t head = 0;
     while (pos <= n) {
-      std::string_view line = cif_detail::nextLine(text, pos);
-      if (cif_detail::isLoopTerminator(line)) break;
-      cif_detail::splitFields(line, row);
-      if (row.empty() || row.size() < ncols) continue;
-      auto pick = [&](int col, std::string_view fb) -> std::string_view { return col < 0 ? fb : row[col]; };
-      std::string_view model = pick(cModel, "1");
-      if (!haveFirst) { firstModel.assign(model); haveFirst = true; }
-      if (model != firstModel) break;
-      CifAtom a;
-      std::string_view iCode = pick(cIns, "");
-      if (iCode == "." || iCode == "?") iCode = "";
-      std::string_view altLoc = pick(cAlt, "");
-      a.hetero = pick(cGroup, "ATOM") == "HETATM";
-      a.name.assign(pick(cAuthAtom, pick(cLabelAtom, "")));
-      if (altLoc != "." && altLoc != "?") a.altLoc.assign(altLoc);
-      std::string_view comp = pick(cAuthComp, pick(cLabelComp, ""));
-      a.resName.assign(comp);
-      for (char& ch : a.resName) ch = (char)std::toupper((unsigned char)ch);
-      std::string_view ch = pick(cAuthAsym, pick(cLabelAsym, "A"));
-      std::string_view lch = pick(cLabelAsym, ch);
-      a.chain.assign(ch);
-      a.labelChain.assign(lch);
-      a.entity.assign(pick(cEntity, ""));
-      std::string_view label = pick(cLabelSeq, ".");
-      std::string_view auth = pick(cAuthSeq, label);
-      a.number.reserve(auth.size() + iCode.size());
-      a.number.assign(auth);
-      a.number.append(iCode);
-      a.labelSeq = cif_detail::parseInt(label);
-      // A label position is local to its label chain. Without it, keep the full author id
-      // and the insertion code separate: ("101A", "") and ("101", "A") can coexist.
-      if (label.empty() || label == "." || label == "?") {
-        a.key.reserve(1 + auth.size() + 1 + iCode.size());
-        a.key.push_back('A'); a.key.append(auth); a.key.push_back('\0'); a.key.append(iCode);
+      std::string_view rawLine = cif_detail::nextRawLine(text, pos);
+      bool stopAfterFlush = false;
+      if (!rawLine.empty() && rawLine[0] == ';') {
+        auto stripCr = [](std::string_view sv) -> std::string_view {
+          return !sv.empty() && sv.back() == '\r' ? sv.substr(0, sv.size() - 1) : sv;
+        };
+        std::string textVal(stripCr(rawLine.substr(1)));
+        std::string_view afterClose;
+        while (pos <= n) {
+          std::string_view next = cif_detail::nextRawLine(text, pos);
+          if (!next.empty() && next[0] == ';') {
+            afterClose = cif_detail::trimView(next.substr(1));
+            break;
+          }
+          textVal.push_back('\n');
+          std::string_view part = stripCr(next);
+          textVal.append(part.data(), part.size());
+        }
+        pending.emplace_back(cif_detail::trimView(textVal));
+        if (!afterClose.empty() && afterClose[0] != '#') {
+          if (cif_detail::isLoopTerminator(afterClose)) {
+            stopAfterFlush = true;
+          } else {
+            cif_detail::splitFields(afterClose, row);
+            for (std::string_view f : row) pending.emplace_back(f);
+          }
+        }
       } else {
-        a.key.reserve(1 + lch.size() + 1 + label.size());
-        a.key.push_back('L'); a.key.append(lch); a.key.push_back('\0'); a.key.append(label);
+        std::string_view line = cif_detail::trimView(rawLine);
+        if (line.empty() || line[0] == '#') continue;
+        if (cif_detail::isLoopTerminator(line)) break;
+        cif_detail::splitFields(line, row);
+        for (std::string_view f : row) pending.emplace_back(f);
       }
-      a.x = cif_detail::parseFloat(pick(cX, "?"));
-      a.y = cif_detail::parseFloat(pick(cY, "?"));
-      a.z = cif_detail::parseFloat(pick(cZ, "?"));
-      double occ = cif_detail::parseFloat(pick(cOcc, "1"));
-      a.occupancy = std::isnan(occ) || occ == 0 ? 0 : occ;
-      atoms.push_back(std::move(a));
+      while (pending.size() - head >= ncols) {
+        const std::string* cur = pending.data() + head;
+        head += ncols;
+        auto pick = [&](int col, std::string_view fb) -> std::string_view {
+          return col < 0 ? fb : std::string_view(cur[col]);
+        };
+        auto pickPresent = [&](int col, std::string_view fb) -> std::string_view {
+          if (col < 0) return fb;
+          std::string_view v(cur[col]);
+          return v.empty() || v == "." || v == "?" ? fb : v;
+        };
+        std::string_view model = pick(cModel, "1");
+        if (!haveFirst) { firstModel.assign(model); haveFirst = true; }
+        if (model != firstModel) return atoms;
+        double x = cif_detail::parseFloat(pick(cX, "?"));
+        double y = cif_detail::parseFloat(pick(cY, "?"));
+        double z = cif_detail::parseFloat(pick(cZ, "?"));
+        if (!keepNonFinite && (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))) continue;
+        CifAtom a;
+        std::string_view iCode = pick(cIns, "");
+        if (iCode == "." || iCode == "?") iCode = "";
+        std::string_view altLoc = pick(cAlt, "");
+        a.hetero = pick(cGroup, "ATOM") == "HETATM";
+        a.name.assign(pickPresent(cAuthAtom, pickPresent(cLabelAtom, "")));
+        if (altLoc != "." && altLoc != "?") a.altLoc.assign(altLoc);
+        std::string_view comp = pickPresent(cAuthComp, pickPresent(cLabelComp, ""));
+        a.resName.assign(comp);
+        for (char& ch : a.resName) ch = (char)std::toupper((unsigned char)ch);
+        std::string_view ch = pickPresent(cAuthAsym, pickPresent(cLabelAsym, "A"));
+        std::string_view lch = pickPresent(cLabelAsym, ch);
+        a.chain.assign(ch);
+        a.labelChain.assign(lch);
+        a.entity.assign(pick(cEntity, ""));
+        std::string_view label = pick(cLabelSeq, ".");
+        std::string_view auth = pickPresent(cAuthSeq, pickPresent(cLabelSeq, ""));
+        a.number.reserve(auth.size() + iCode.size());
+        a.number.assign(auth);
+        a.number.append(iCode);
+        a.labelSeq = cif_detail::parseInt(label);
+        // A label position is local to its label chain. Without it, keep the full author id
+        // and the insertion code separate: ("101A", "") and ("101", "A") can coexist.
+        if (label.empty() || label == "." || label == "?") {
+          a.key.reserve(1 + auth.size() + 1 + iCode.size());
+          a.key.push_back('A'); a.key.append(auth); a.key.push_back('\0'); a.key.append(iCode);
+        } else {
+          a.key.reserve(1 + lch.size() + 1 + label.size());
+          a.key.push_back('L'); a.key.append(lch); a.key.push_back('\0'); a.key.append(label);
+        }
+        a.x = x;
+        a.y = y;
+        a.z = z;
+        std::string_view rawOcc = pick(cOcc, "1");
+        double occ = (rawOcc.empty() || rawOcc == "." || rawOcc == "?") ? 1.0 : cif_detail::parseFloat(rawOcc);
+        a.occupancy = std::isfinite(occ) ? occ : 0.0;
+        atoms.push_back(std::move(a));
+      }
+      if (head == pending.size()) { pending.clear(); head = 0; }
+      else if (head >= 256) { pending.erase(pending.begin(), pending.begin() + (std::ptrdiff_t)head); head = 0; }
+      if (stopAfterFlush) break;
     }
     return atoms;
   }
@@ -522,37 +534,27 @@ inline std::map<std::string, std::vector<std::pair<int, std::string>>> parseCifP
   while (pos <= n) {
     std::string_view raw = cif_detail::nextRawLine(text, pos);
     if (!raw.empty() && raw[0] == ';') { cif_detail::skipTextField(text, pos); continue; }
-    std::string_view t = cif_detail::trimView(raw);
-    if (!cif_detail::ciEq(t, "loop_")) continue;
     std::vector<std::string_view> columns;
-    while (pos <= n) {
-      size_t saved = pos;
-      std::string_view hr = cif_detail::nextRawLine(text, pos);
-      if (!hr.empty() && hr[0] == ';') { pos = saved; break; }
-      std::string_view h = cif_detail::trimView(hr);
-      if (h.empty() || h[0] != '_') { pos = saved; break; }
-      size_t sp = 0;
-      while (sp < h.size() && !std::isspace((unsigned char)h[sp])) ++sp;
-      columns.push_back(h.substr(0, sp));
-    }
-    if (columns.empty() || columns[0].compare(0, 17, "_entity_poly_seq.") != 0) continue;
+    if (!cif_detail::loopColumns(text, raw, pos, columns)) continue;
+    if (columns.empty() || !cif_detail::ciStartsWith(columns[0], "_entity_poly_seq.")) continue;
     int ce = -1, cn = -1, cm = -1;
     for (size_t k = 0; k < columns.size(); ++k) {
-      if (columns[k] == "_entity_poly_seq.entity_id") ce = (int)k;
-      if (columns[k] == "_entity_poly_seq.num") cn = (int)k;
-      if (columns[k] == "_entity_poly_seq.mon_id") cm = (int)k;
+      if (cif_detail::ciEq(columns[k], "_entity_poly_seq.entity_id")) ce = (int)k;
+      if (cif_detail::ciEq(columns[k], "_entity_poly_seq.num")) cn = (int)k;
+      if (cif_detail::ciEq(columns[k], "_entity_poly_seq.mon_id")) cm = (int)k;
     }
     if (ce < 0 || cn < 0 || cm < 0) continue;
     std::set<std::pair<std::string, int>> seen;
     while (pos <= n) {
       const size_t saved = pos;
       std::string_view line = cif_detail::nextLine(text, pos);
+      if (line.empty() || line[0] == '#') continue;
       if (cif_detail::isLoopTerminator(line)) { if (saved < n) pos = saved; break; }
       cif_detail::splitFields(line, row);
       if (row.size() < columns.size()) continue;
-      const double raw = cif_detail::parseInt(row[cn]);
-      if (!std::isfinite(raw) || raw < 1 || raw > INT_MAX) continue;
-      const int num = (int)raw;
+      const double rawNum = cif_detail::parseInt(row[cn]);
+      if (!std::isfinite(rawNum) || rawNum < 1 || rawNum > INT_MAX) continue;
+      const int num = (int)rawNum;
       std::string entity(row[ce]);
       if (!seen.insert({entity, num}).second) continue;
       std::string mon(row[cm]);
@@ -569,7 +571,7 @@ inline TemplateStructure residuesFromCif(const std::string& text, const std::str
     return std::isfinite(a.labelSeq) && std::floor(a.labelSeq) == a.labelSeq && std::fabs(a.labelSeq) < INT_MAX;
   };
   const std::string_view block = cif_detail::firstAtomSiteBlock(text);
-  std::vector<CifAtom> parsed = parseCifAtoms(text);
+  std::vector<CifAtom> parsed = parseCifAtoms(text, true);
   // (AF3 counts unresolved residues only where the file lists its sequence; otherwise a chain's i-th residue is its number i.
   // Every residue the file lists counts, before the filter below: AlphaFold 3 reads an ACE cap as the chain's residue 0, 'X')
   std::map<std::string, std::map<std::string, int>> rank;
@@ -1147,13 +1149,14 @@ inline bool looksLikeCif(const std::string& text) {
   for (size_t at = 0; at < head.size() && !start; ) {
     size_t i = at;
     while (i < head.size() && std::isspace((unsigned char)head[i])) ++i;   // (\s also crosses line ends, as in JS)
-    if (i < head.size() && (head.compare(i, 5, "data_") == 0 || head[i] == '#' || head.compare(i, 5, "loop_") == 0 || head[i] == '_'))
+    std::string_view rem(head.data() + i, head.size() - i);
+    if (!rem.empty() && (cif_detail::ciStartsWith(rem, "data_") || rem[0] == '#' || cif_detail::ciStartsWith(rem, "loop_") || rem[0] == '_'))
       start = true;
     size_t nl = head.find('\n', at);
     if (nl == std::string::npos) break;
     at = nl + 1;
   }
-  return start && text.find("_atom_site.") != std::string::npos;
+  return start && cif_detail::ciContains(text, "_atom_site.");
 }
 
 inline std::array<int, 3> backboneSlots(int code);

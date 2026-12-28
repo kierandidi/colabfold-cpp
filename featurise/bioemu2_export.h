@@ -332,7 +332,7 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     while (true) {
       size_t colon = sequence.find(':', at);
       std::string s = upper(sequence.substr(at, colon == std::string::npos ? std::string::npos : colon - at));
-      text += std::string(i ? "," : "") + "{\"protein\":{\"id\":\"" + std::string(1, (char)(65 + i)) + "\",\"sequence\":" + jsonQuote(s) + "}}";
+      text += std::string(i ? "," : "") + "{\"protein\":{\"id\":" + jsonQuote(bioemu2::chainLetterAt((int)i)) + ",\"sequence\":" + jsonQuote(s) + "}}";
       ++i;
       if (colon == std::string::npos) break;
       at = colon + 1;
@@ -349,10 +349,9 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
   // the components: the job's userCCD, the fixtures, a local dictionary (--ccd), else the per-component cache / RCSB
   std::map<std::string, std::string> user;
   if (const Json* u = json.get("userCCD"); u && u->isString()) {
-    const std::string& text = u->s;
-    for (const auto& block : splitCifDataBlocks(text)) {
+    for (const auto& block : splitCifDataBlocks(u->s)) {
       std::string code = upper(stripQuotes(cifValue(block, "_chem_comp.id")));
-      if (!code.empty()) user[code] = block;
+      if (!code.empty() && code != "?" && code != ".") user[code] = block;
     }
   }
   std::string fixtures = fetch::home() + "/tools/fixtures/ccd", dictionary = args.option("ccd");
@@ -423,8 +422,7 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
   int maxMsa = bioemu2::MAX_SEQS;
   if (!args.option("max-msa").empty()) {
     double asked = lf::jsNumberOf(args.option("max-msa"));
-    if (!(asked >= 1) || asked != std::floor(asked)) throw std::runtime_error("BioEmu2 Max MSA " + args.option("max-msa") + ": want a whole number of rows");
-    maxMsa = (int)asked;
+    maxMsa = lf::toCheckedInt(asked, 1, std::numeric_limits<int>::max(), "BioEmu2 Max MSA " + args.option("max-msa"));
   }
   bioemu2::Features F = bioemu2::featurise(job, ccd, mode, contactsPath.empty() ? nullptr : &contacts, smiles, maxMsa);
   const int T = F.tokens, N = F.atomsPadded;

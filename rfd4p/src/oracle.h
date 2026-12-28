@@ -20,9 +20,12 @@
 #include "metrics.h"
 #include "../featurise/cif.h"
 #include "../../featurise/json.h"
+#include <cerrno>
 #include <charconv>
+#include <fcntl.h>
 #include <optional>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <tuple>
 #include <cstdlib>
 #include <fstream>
@@ -340,10 +343,18 @@ struct Prepared {
 /** `str_id_to_int_id`: an mmCIF chain id's place in AF3's chain order (A..Z, then AA, BA, ...). */
 inline long chainOrderKey(const std::string& id) {
   long out = 0, scale = 1;
-  for (const char c : id) {
+  for (size_t i = 0; i < id.size(); ++i) {
+    const char c = id[i];
     if (c < 'A' || c > 'Z') refuse("String ID must be upper case letters, got " + id + ".");
-    out += (c - 'A' + 1) * scale;
-    scale *= 26;
+    const long digit = c - 'A' + 1;
+    if (digit > (std::numeric_limits<long>::max() - out) / scale)
+      refuse("String ID exceeds 64-bit chain order range: " + id + ".");
+    out += digit * scale;
+    if (i + 1 < id.size()) {
+      if (scale > std::numeric_limits<long>::max() / 26)
+        refuse("String ID exceeds 64-bit chain order range: " + id + ".");
+      scale *= 26;
+    }
   }
   return out;
 }
@@ -545,13 +556,14 @@ template <class T> inline T pairwiseSum(const T* a, size_t n) {
   return pairwiseSum(a, n2) + pairwiseSum(a + n2, n - n2);
 }
 inline float pairwiseSum32(const float* a, size_t n) { return pairwiseSum(a, n); }
-inline float mean32(const std::vector<float>& v) { return pairwiseSum32(v.data(), v.size()) / (float)v.size(); }
+inline float mean32(const std::vector<float>& v) { return v.empty() ? 0.0f : pairwiseSum32(v.data(), v.size()) / (float)v.size(); }
 /**
  * `np.mean` of the top-left `rows x rows` of a float32 array `stride` wide, held row-major in `m`:
  * contiguous (rows == stride) it is the one pairwise sum; a strided view numpy reduces through its
  * 8192-element buffer, a whole number of rows at a time, each buffer's pairwise sum added in turn.
  */
 inline float meanCorner32(const std::vector<float>& m, size_t rows, size_t stride) {
+  if (m.empty() || rows == 0) return 0.0f;
   if (rows == stride) return mean32(m);
   const size_t step = (8192 / rows) * rows;
   if (step == 0) refuse("a " + std::to_string(rows) + "-residue PAE is wider than numpy's reduction buffer, which is not ported");
@@ -633,13 +645,16 @@ inline Summary af3Summary(const std::string& summaryPath, const std::string& con
   };
   const std::vector<double> atomPlddt = numbers(full.get("atom_plddts"));
   const std::vector<std::string> atomChain = strings(full.get("atom_chain_ids"));
+  if (atomChain.size() != atomPlddt.size())
+    refuse(confidencesPath + ": atom_chain_ids and atom_plddts lengths differ");
   const std::vector<std::string> tokenChain = strings(full.get("token_chain_ids"));
   const lf::Json* paeJ = full.get("pae");
   if (!paeJ || !paeJ->isArray()) refuse(confidencesPath + " has no pae");
   const size_t nt = tokenChain.size();
   std::vector<double> pae;
   for (const auto& row : paeJ->a) for (const auto& v : row.a) pae.push_back(v.n);
-  if (pae.size() != nt * nt) refuse(confidencesPath + ": the pae is not tokens x tokens");
+  if ((nt == 0 && !pae.empty()) || (nt > 0 && (pae.size() % nt != 0 || pae.size() / nt != nt)))
+    refuse(confidencesPath + ": the pae is not tokens x tokens");
   Summary s;
   for (const auto& c : tokenChain) if (std::find(s.chains.begin(), s.chains.end(), c) == s.chains.end()) s.chains.push_back(c);
   const size_t nc = s.chains.size();
@@ -866,6 +881,7 @@ inline double npRound4f(float v) { return (double)(std::nearbyintf(v * 10000.0f)
 inline double predictedTmScore(const std::vector<float>& logits, size_t n, const std::vector<int>& idx,
                                const std::vector<int>* asym) {
   const size_t m = idx.size();
+  if (m == 0) return 0.0;
   const int clipped = std::max((int)m, 19);
   const double d0 = 1.24 * std::pow((double)(clipped - 15), 1.0 / 3) - 1.8;
   double tmPerBin[64];
@@ -909,21 +925,35 @@ inline double predictedTmScore(const std::vector<float>& logits, size_t n, const
 inline Summary af2Summary(const std::string& base, const std::vector<std::string>& chains, const std::vector<int>& lengths,
                           const std::string& model) {
   const lf::Json raw = lf::parseJson(readText(base + "_model_raw_confidences.json"));
+  if (!raw.isObject()) refuse(base + "_model_raw_confidences.json must be a JSON object");
+  const lf::Json* plddtJ = raw.get("plddt");
+  const lf::Json* paeJ = raw.get("pae");
+  if (!plddtJ || !plddtJ->isArray() || !paeJ || !paeJ->isArray())
+    refuse(base + "_model_raw_confidences.json missing plddt/pae arrays");
   std::vector<float> plddt, pae;
-  for (const auto& v : raw.get("plddt")->a) plddt.push_back((float)v.n);
-  for (const auto& v : raw.get("pae")->a) pae.push_back((float)v.n);
+  for (const auto& v : plddtJ->a) plddt.push_back((float)v.n);
+  for (const auto& v : paeJ->a) pae.push_back((float)v.n);
   const size_t n = plddt.size();
-  if (pae.size() != n * n) refuse(base + "_model_raw_confidences.json: the pae is not residues x residues");
+  if ((n == 0 && !pae.empty()) || (n > 0 && (pae.size() % n != 0 || pae.size() / n != n)))
+    refuse(base + "_model_raw_confidences.json: the pae is not residues x residues");
   size_t total = 0;
-  for (const int l : lengths) total += (size_t)l;
+  for (const int l : lengths) {
+    if (l < 0) refuse(base + ": negative chain length");
+    total += (size_t)l;
+  }
   if (total != n) refuse("AF2 folded " + std::to_string(n) + " residues of the job's " + std::to_string(total));
   std::vector<float> logits(n * n * 64);
   {
     FILE* f = fopen((base + "_model_pae_logits.f32").c_str(), "rb");
-    if (!f || fread(logits.data(), 4, logits.size(), f) != logits.size()) refuse("cannot read " + base + "_model_pae_logits.f32");
+    if (!f || fread(logits.data(), 4, logits.size(), f) != logits.size()) {
+      if (f) fclose(f);
+      refuse("cannot read " + base + "_model_pae_logits.f32");
+    }
     fclose(f);
   }
-  const double ptm = raw.get("ptm")->n;
+  const lf::Json* ptmJ = raw.get("ptm");
+  if (!ptmJ || !ptmJ->isNumber()) refuse(base + "_model_raw_confidences.json missing numeric ptm");
+  const double ptm = ptmJ->n;
   const lf::Json* iptmJ = raw.get("iptm");
   const double iptm = lf::Json::absent(iptmJ) ? 0.0 : iptmJ->n;   // `prediction_result.get("iptm", 0.0)`
   std::vector<int> chainIndex;
@@ -946,7 +976,7 @@ inline Summary af2Summary(const std::string& base, const std::vector<std::string
       std::vector<float> block;
       for (const int i : ra) for (const int j : rb) block.push_back(pae[(size_t)i * n + (size_t)j]);
       s.pairPae[a][b] = npRound4((double)mean32(block));
-      s.pairPaeMin[a][b] = npRound4((double)*std::min_element(block.begin(), block.end()));
+      s.pairPaeMin[a][b] = block.empty() ? 0.0 : npRound4((double)*std::min_element(block.begin(), block.end()));
     }
     s.chainPae.push_back(s.pairPae[a][a]);
     const double own_ptm = predictedTmScore(logits, n, ra, nullptr);
@@ -996,19 +1026,23 @@ inline std::vector<RefoldAtom> readAf2Pdb(const std::string& path, const std::ve
   std::vector<char> seen;
   std::string line;
   auto trim = [](std::string t) {
-    t.erase(0, t.find_first_not_of(' '));
+    const size_t first = t.find_first_not_of(' ');
+    if (first == std::string::npos) return std::string();
+    t.erase(0, first);
     t.erase(t.find_last_not_of(' ') + 1);
     return t;
   };
   while (std::getline(f, line)) {
     if (line.compare(0, 4, "ATOM") != 0) continue;
+    if (line.size() < 54) refuse(path + ": truncated ATOM line");
     const char chain = line[21];
     if (std::find(seen.begin(), seen.end(), chain) == seen.end()) seen.push_back(chain);
     const size_t k = (size_t)(std::find(seen.begin(), seen.end(), chain) - seen.begin());
     if (k >= order.size()) refuse(path + " has more chains than the job");
     atoms.push_back({order[k], trim(line.substr(17, 3)), trim(line.substr(12, 4)), atoi(line.substr(22, 4).c_str()),
                      strtod(line.substr(30, 8).c_str(), nullptr), strtod(line.substr(38, 8).c_str(), nullptr),
-                     strtod(line.substr(46, 8).c_str(), nullptr), strtod(line.substr(60, 6).c_str(), nullptr)});
+                     strtod(line.substr(46, 8).c_str(), nullptr),
+                     line.size() >= 60 ? strtod(line.substr(60, 6).c_str(), nullptr) : 0.0});
   }
   if (seen.size() != order.size()) refuse(path + " has " + std::to_string(seen.size()) + " chains, the job " + std::to_string(order.size()));
   return atoms;
@@ -1409,25 +1443,51 @@ inline Scores refoldDesign(const Array& full, const std::vector<double>& fullCwi
     }
     Refold r{spec, p.design, inputCwi, {}, chainOfInterest, {}, {}};
     std::vector<RefoldAtom> atoms;
+    auto runLogged = [](const std::vector<std::string>& args, const std::string& logPath) -> int {
+      if (args.empty()) return -1;
+      std::vector<char*> argv;
+      argv.reserve(args.size() + 1);
+      for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+      argv.push_back(nullptr);
+      const int fd = ::open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+      if (fd < 0) return -1;
+      const pid_t pid = ::fork();
+      if (pid < 0) { ::close(fd); return -1; }
+      if (pid == 0) {
+        if (::dup2(fd, STDOUT_FILENO) < 0 || ::dup2(fd, STDERR_FILENO) < 0) ::_exit(127);
+        if (fd != STDOUT_FILENO && fd != STDERR_FILENO) ::close(fd);
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+      }
+      ::close(fd);
+      int status = 0;
+      while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+      }
+      return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    };
     if (af2) {
       // `load_model_runners` + `predict_and_write`: three recycles, the multimer's early stop
       // (its config's 0.5 A), no BERT masking (`pct_seq_mask` 0), seed 0 (the payload's default),
       // and a chain without a template padded as DeepMind's pipeline pads it (`_pad_templates`).
       const bool multimer = spec->model.find("multimer") != std::string::npos;
-      const std::string cmd = "'" + run.binary + "' --job='" + base + "_job.json' --model=" + spec->model + " --out='" + base +
-                              "_model.pdb' --recycles=3 --tolerance=" + (multimer ? "0.5" : "0") +
-                              " --msa-mask=0 --template-pad=zero --seed=0 --raw-confidences > '" + base + "_af2.log' 2>&1";
-      if (std::system(cmd.c_str()) != 0) refuse("AF2 failed on " + stem(run, *spec) + " - see " + base + "_af2.log");
+      const std::vector<std::string> args = {
+          run.binary, "--job=" + base + "_job.json", "--model=" + spec->model, "--out=" + base + "_model.pdb",
+          "--recycles=3", std::string("--tolerance=") + (multimer ? "0.5" : "0"),
+          "--msa-mask=0", "--template-pad=zero", "--seed=0", "--raw-confidences",
+      };
+      if (runLogged(args, base + "_af2.log") != 0) refuse("AF2 failed on " + stem(run, *spec) + " - see " + base + "_af2.log");
       r.confidences = extractConfidenceMetrics(af2Summary(base, p.foldOrder, p.foldLengths, spec->model), p.foldToIid,
                                                r.chainOfInterest);
       if (!run.keepRaw) std::remove((base + "_model_pae_logits.f32").c_str());   // read, and no artifact
       atoms = readAf2Pdb(base + "_model.pdb", p.foldOrder);
       scores.labels.push_back({r.label() + ".af2_model_name", spec->model});
     } else {
-      const std::string cmd = "'" + run.binary + "' --job='" + base + "_job.json' --out='" + base +
-                              "_model.cif' --recycles=5 --steps=200 --seed=" + std::to_string(run.seed) + " > '" + base +
-                              "_af3.log' 2>&1";
-      if (std::system(cmd.c_str()) != 0) refuse("AF3 failed on " + stem(run, *spec) + " - see " + base + "_af3.log");
+      const std::vector<std::string> args = {
+          run.binary, "--job=" + base + "_job.json", "--out=" + base + "_model.cif",
+          "--recycles=5", "--steps=200", "--seed=" + std::to_string(run.seed),
+      };
+      if (runLogged(args, base + "_af3.log") != 0) refuse("AF3 failed on " + stem(run, *spec) + " - see " + base + "_af3.log");
       // Our AF3 names its chains by position; the job's ids, in the order the job lists them, are what they are.
       std::map<std::string, std::string> named;
       for (size_t k = 0; k < p.foldOrder.size(); ++k) named[positionalChain((int)k)] = p.foldOrder[k];

@@ -122,6 +122,7 @@ inline Template ccdTemplate(const std::string& text, const std::string& code, bo
     }
     xyz.push_back(p);
   }
+  if (xyz.empty()) throw std::runtime_error(code + ": component has no heavy atoms");
   double mean[3];
   for (int a = 0; a < 3; ++a) {
     double s = 0;
@@ -481,7 +482,12 @@ inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3
   };
   if (!Json::absent(bonds))
     for (size_t i = 0; i < bonds->a.size(); ++i) {
-      auto end = [](const Json& p) { return AtomRef{p.a.at(0).s, (int)p.a.at(1).n, p.a.at(2).s}; };
+      auto end = [](const Json& p) {
+        if (!p.a.at(1).isNumber()) throw std::runtime_error("bondedAtomPairs residue must be a number");
+        int res = lf::toCheckedInt(p.a.at(1).n, std::numeric_limits<int>::min(), std::numeric_limits<int>::max(),
+                                   "bondedAtomPairs residue");
+        return AtomRef{p.a.at(0).s, res, p.a.at(2).s};
+      };
       const AtomRef a = end(bonds->a[i].a.at(0)), b = end(bonds->a[i].a.at(1));
       // (a ligand chain has as many residues as components - AlphaFold 3's "Invalid residue ID(s) in bond", the
       // sentence job.h's jobFromJson gives every other family)
@@ -784,7 +790,10 @@ inline std::vector<Contact> parseContacts(const Json& raw) {
       bool hasAtom = !Json::absent(t->get("atom_name"));
       bool hasRes = t->get("res_id") != nullptr;
       if (!hasAtom && !hasRes) throw std::runtime_error("res_id must be explicitly set when atom_name is None");
-      int resId = Json::absent(t->get("res_id")) ? 1 : (int)t->get("res_id")->n;
+      int resId = Json::absent(t->get("res_id"))
+                      ? 1
+                      : lf::toCheckedInt(t->get("res_id")->n, std::numeric_limits<int>::min(),
+                                         std::numeric_limits<int>::max(), "contact res_id");
       if (resId < 1) throw std::runtime_error("res_id is 1-based");
       if (Json::absent(t->get("asym_id"))) throw std::runtime_error("a contact token needs an asym_id");
       return ContactToken{t->get("asym_id")->s, resId, hasAtom, hasAtom ? t->get("atom_name")->s : ""};

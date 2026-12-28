@@ -75,16 +75,24 @@ inline std::string dump(const Json& j) {
 inline std::string read(const fs::path& path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) throw std::runtime_error("Cannot read " + path.string());
-  std::ostringstream out; out << f.rdbuf();
+  constexpr size_t MAX_FILE_BYTES = (size_t)256ULL << 20;
+  std::string bytes;
+  char buf[65536];
+  while (f.read(buf, sizeof buf) || f.gcount() > 0) {
+    const size_t n = (size_t)f.gcount();
+    if (n > MAX_FILE_BYTES || bytes.size() > MAX_FILE_BYTES - n)
+      throw std::runtime_error("Input file exceeds limit (" + std::to_string(MAX_FILE_BYTES) + " bytes): " + path.string());
+    bytes.append(buf, n);
+  }
   if (f.bad()) throw std::runtime_error("Failed reading " + path.string());
-  const auto bytes = out.str();
   if (zstd::isCompressed(bytes)) return zstd::decompress(bytes, path.c_str());
   const bool gzip = bytes.compare(0, 2, "\x1f\x8b") == 0;
   const bool xz = bytes.compare(0, 6, std::string("\xfd" "7zXZ\0", 6)) == 0;
   if (!gzip && !xz) return bytes;
   int status = 0;
+  constexpr size_t MAX_DECOMPRESSED_BYTES = (size_t)256ULL << 20;
   const auto text = search::runCapture(std::string(gzip ? "gzip" : "xz") +
-      " -dc < " + search::shellQuote(path.string()), status);
+      " -dc < " + search::shellQuote(path.string()), status, MAX_DECOMPRESSED_BYTES);
   if (status) throw std::runtime_error("Cannot decompress " + path.string());
   return text;
 }
@@ -176,13 +184,34 @@ inline std::string at(const Category& cat, const std::string& key, size_t i, con
 }
 inline bool absent(const std::string& s) { return s.empty() || s == "." || s == "?"; }
 
-inline void fileField(Json& body, const char* inlineKey, const char* pathKey, const fs::path& source) {
+inline void fileField(Json& body, const char* inlineKey, const char* pathKey, const fs::path& source,
+                      bool sandboxPaths = false) {
   const auto* path = body.get(pathKey);
   if (!path) return;
   if (body.get(inlineKey)) throw std::runtime_error(std::string("Use only one of ") + inlineKey + "/" + pathKey);
-  fs::path p = string(path, pathKey);
-  if (p.is_relative()) p = source.parent_path() / p;
-  const auto text = read(p);
+  const std::string raw = string(path, pathKey);
+  if (raw.empty() || raw.find('\0') != std::string::npos)
+    throw std::runtime_error(std::string(pathKey) + " must be a non-empty valid path");
+  const fs::path p(raw);
+  fs::path target;
+  if (sandboxPaths) {
+    if (p.is_absolute())
+      throw std::runtime_error(std::string(pathKey) + " must be a relative path within the job directory");
+    const fs::path baseDir = source.parent_path().empty() ? fs::current_path() : source.parent_path();
+    const fs::path base = fs::weakly_canonical(baseDir);
+    const fs::path resolved = fs::weakly_canonical(base / p);
+    auto baseIt = base.begin(), resIt = resolved.begin();
+    for (; baseIt != base.end(); ++baseIt, ++resIt) {
+      if (resIt == resolved.end() || *resIt != *baseIt)
+        throw std::runtime_error(std::string(pathKey) + " escapes the job directory");
+    }
+    if (resIt == resolved.end())
+      throw std::runtime_error(std::string(pathKey) + " must point to a file within the job directory");
+    target = resolved;
+  } else {
+    target = p.is_absolute() ? p : (source.parent_path().empty() ? p : source.parent_path() / p);
+  }
+  const auto text = read(target);
   field(body, inlineKey) = value(text);
   erase(body, pathKey);
 }

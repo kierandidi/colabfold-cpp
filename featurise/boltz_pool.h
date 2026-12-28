@@ -39,11 +39,12 @@ struct BoltzSeq { int key; std::vector<int> tokens, deletions; };
 inline std::vector<BoltzSeq> boltzChainMsa(const std::string& paired, const std::string& unpaired, size_t maxSeqs = 8192) {
   auto P = chaiFasta(paired), U = chaiFasta(unpaired);
   if (P.size() > 8192) P.resize(8192);
+  const bool hasPairedRows = P.size() > 1;
   std::vector<std::pair<int, std::string>> csv;     // (key, sequence)
   for (size_t i = 0; i < P.size(); ++i) {
     bool gaps = true;
     for (char c : P[i].second) if (c != '-') { gaps = false; break; }
-    if (!gaps) csv.push_back({(int)i, P[i].second});
+    if (!gaps) csv.push_back({hasPairedRows ? (int)i : -1, P[i].second});
   }
   const size_t havePaired = csv.size();
   std::vector<std::string> un;
@@ -104,6 +105,7 @@ inline bool applyBoltzMsa(Batch& b, const std::vector<std::vector<BoltzSeq>>& ms
   }
   std::vector<int> kept;
   for (int k : keyOrder) if (taxa[k].size() > 1) kept.push_back(k);
+  if (std::none_of(kept.begin(), kept.end(), [](int k) { return k > 0; })) kept.clear();
   auto chainsOf = [&](int k) { std::set<int> s; for (auto& p : taxa[k]) s.insert(p.first); return s.size(); };
   std::stable_sort(kept.begin(), kept.end(), [&](int a, int b2) { return chainsOf(a) > chainsOf(b2); });
   std::vector<std::deque<int>> available(C);

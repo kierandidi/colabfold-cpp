@@ -131,6 +131,16 @@ inline Af2Features makeA3mFeatures(const std::string& a3mText, const Af2Options&
     }
     return 20;
   };
+  if (o.recycles < 0 || o.recycles > 1000)
+    throw std::runtime_error("--recycles: expected an integer in [0, 1000]");
+  if (o.maxMsa < 1)
+    throw std::runtime_error("--max-msa: expected a positive integer");
+  if (o.maxExtra < 0)
+    throw std::runtime_error("--max-extra: expected a non-negative integer");
+  if (!std::isfinite(o.seed) || o.seed < -9007199254740992.0 || o.seed > 9007199254740992.0)
+    throw std::runtime_error("--seed: expected a finite integer within safe 53-bit range");
+  if (!std::isfinite(o.maskFraction))
+    throw std::runtime_error("--msa-mask: expected a finite number");
   int maxMsa = std::min(o.maxMsa, depth);
   struct Plan { std::vector<int> centers, extras, pool; std::vector<uint8_t> centerCodes; };
   std::vector<Plan> plans;
@@ -339,7 +349,8 @@ constexpr size_t AF2_MAX_TEMPLATES = 4;
 // ColabFold reserves all four template rows even for one template. --max-msa is the
 // number of cluster centres requested by the caller and takes precedence.
 inline int af2MsaLimit(const Args& args, bool templated) {
-  return (int)jsNumberOf(args.option("max-msa", templated && args.has("defaults") ? "508" : "512"));
+  const std::string raw = args.option("max-msa", templated && args.has("defaults") ? "508" : "512");
+  return toCheckedInt(jsNumberOf(raw), 1, std::numeric_limits<int>::max(), "--max-msa=" + raw);
 }
 
 inline std::vector<std::string> af2TemplateSpecs(const Args& args) {
@@ -492,10 +503,16 @@ inline Af2Export exportAf2(const Args& args) {
     for (auto& c : chains) o.chainLengths.push_back((int)c.size());
     o.chainSequences = chains;
   }
-  o.recycles = (int)jsNumberOf(args.option("recycles", "3"));
+  {
+    const std::string raw = args.option("recycles", "3");
+    o.recycles = toCheckedInt(jsNumberOf(raw), 0, 1000, "--recycles=" + raw);
+  }
   const size_t slotCount = std::max({specs.size(), jobTemplates.size(), size_t(!searchChains.empty())});
   o.maxMsa = af2MsaLimit(args, slotCount != 0);
-  o.maxExtra = (int)jsNumberOf(args.option("max-extra", "1024"));
+  {
+    const std::string raw = args.option("max-extra", "1024");
+    o.maxExtra = toCheckedInt(jsNumberOf(raw), 0, std::numeric_limits<int>::max(), "--max-extra=" + raw);
+  }
   if (dropout) {
     o.seed = seed < 0 ? jobSeed : seed;
     out.entries.m("meta/dropout_seed", o.seed);

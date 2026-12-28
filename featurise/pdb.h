@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -17,12 +18,16 @@ inline std::string padEnd(const std::string& s, size_t n) { return s.size() >= n
 // magnitude, which is what "the larger n" means for the absolute value) - printf rounds a tie to even
 inline std::string toFixed(double v, int digits) {
   if (!std::isfinite(v)) return std::isnan(v) ? "NaN" : (v > 0 ? "Infinity" : "-Infinity");
+  if (digits < 0 || digits > 100) throw std::out_of_range("toFixed digits out of range");
   bool negative = v < 0;
-  char buf[512];
-  snprintf(buf, sizeof buf, "%.80f", std::fabs(v));     // glibc prints the exact binary value
-  std::string s(buf);
+  const int prec = std::max(80, digits + 1);
+  const int need = snprintf(nullptr, 0, "%.*f", prec, std::fabs(v));
+  std::string s((size_t)std::max(need, 0), '\0');
+  snprintf(&s[0], s.size() + 1, "%.*f", prec, std::fabs(v));     // glibc prints the exact binary value
   size_t dot = s.find('.');
-  std::string whole = s.substr(0, dot), frac = s.substr(dot + 1);
+  std::string whole = dot == std::string::npos ? s : s.substr(0, dot);
+  std::string frac = dot == std::string::npos ? std::string() : s.substr(dot + 1);
+  if (frac.size() <= (size_t)digits) frac.append((size_t)digits + 1 - frac.size(), '0');
   bool up = frac[digits] >= '5';
   std::string kept = whole + frac.substr(0, digits);
   if (up) {
@@ -77,7 +82,10 @@ inline std::string pdbText(const Batch& b, const std::vector<float>& positions,
   bool own = ids && !ids->empty();
   if (own) for (auto& id : *ids) own &= id.size() == 1;
   auto chainChar = [&](int asym) {
-    return own && asym >= 1 && asym <= (int)ids->size() ? (*ids)[asym - 1][0] : CHAINS[(asym - 1) % (int)CHAINS.size()];
+    if (own && asym >= 1 && asym <= (int)ids->size()) return (*ids)[asym - 1][0];
+    const int m = (int)CHAINS.size();
+    const long long off = (long long)asym - 1;
+    return CHAINS[(size_t)(((off % m) + m) % m)];
   };
   const auto& symbols = elementSymbols();
   std::map<int, std::string> componentOf;

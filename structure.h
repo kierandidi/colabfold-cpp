@@ -1,8 +1,10 @@
 // Shared atom records and mmCIF output for native folding backends.
 #pragma once
 #include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -51,31 +53,70 @@ struct ScoreAtom {
 // coordinates, its slot its index
 inline std::vector<ScoreAtom> pdbAtoms(std::istream& in, std::vector<float>* coords, bool singleModel = false) {
   std::vector<ScoreAtom> out;
-  auto trim = [](std::string s) { size_t a = s.find_first_not_of(' '), b = s.find_last_not_of(' ');
+  auto trim = [](std::string s) { size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
                                    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1); };
+  auto parseDouble = [&](const std::string& field, double& value) {
+    const std::string s = trim(field);
+    if (s.empty()) return false;
+    errno = 0;
+    char* end = nullptr;
+    value = std::strtod(s.c_str(), &end);
+    return errno == 0 && end == s.c_str() + s.size() && std::isfinite(value);
+  };
+  auto parseInt = [&](const std::string& field, int& value) {
+    const std::string s = trim(field);
+    if (s.empty()) return false;
+    errno = 0;
+    char* end = nullptr;
+    long v = std::strtol(s.c_str(), &end, 10);
+    if (errno != 0 || end != s.c_str() + s.size() || v < INT_MIN || v > INT_MAX) return false;
+    value = (int)v;
+    return true;
+  };
   std::string line;
   bool seenModel = false;
   while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
     if (singleModel && line.compare(0, 6, "MODEL ") == 0) {
       if (seenModel) throw std::runtime_error("multiple MODEL records: split the PDB before scoring");
       seenModel = true;
     }
-    if (line.size() < 54 || (line.compare(0, 4, "ATOM") && line.compare(0, 6, "HETATM"))) continue;
+    if (!singleModel && !out.empty() && line.compare(0, 6, "ENDMDL") == 0) break;
+    if (line.size() < 54 || (line.compare(0, 6, "ATOM  ") != 0 && line.compare(0, 6, "HETATM") != 0)) continue;
     ScoreAtom a;
+    float xyz[3] = {0.f, 0.f, 0.f};
     if (coords) {
+      bool ok = true;
+      for (int k = 0; k < 3; ++k) {
+        double v = 0.0;
+        if (!parseDouble(line.substr(30 + 8 * k, 8), v) || !std::isfinite((float)v)) { ok = false; break; }
+        xyz[k] = (float)v;
+      }
+      if (!ok) continue;
       a.slot = out.size();
-      for (int k = 0; k < 3; ++k) coords->push_back(std::stof(line.substr(30 + 8 * k, 8)));
     } else {
-      a.slot = (size_t)std::lround(std::stod(line.substr(30, 8)));
+      double raw = 0.0;
+      if (!parseDouble(line.substr(30, 8), raw) || raw < 0.0 || raw >= 4503599627370496.0)
+        throw std::runtime_error("PDB template atom has invalid slot index");
+      const long long slot = std::llround(raw);
+      if (slot < 0) throw std::runtime_error("PDB template atom has negative slot index");
+      a.slot = (size_t)slot;
+    }
+    int seq = 0;
+    const bool digitIcode = line[26] >= '0' && line[26] <= '9';
+    if (!parseInt(line.substr(22, digitIcode ? 5 : 4), seq)) {
+      if (coords) continue;
+      throw std::runtime_error("PDB template atom has invalid residue sequence number");
     }
     a.het = !line.compare(0, 6, "HETATM");
     a.name = trim(line.substr(12, 4)); a.res = trim(line.substr(17, 3)); a.comp = a.res; a.chain = line.substr(21, 1);
-    a.seq = std::stoi(line.substr(22, 5));      // (from residue 10,000 on, the insertion code's column holds a digit: pdb.h)
-    a.icode = line[26] >= '0' && line[26] <= '9' ? ' ' : line[26];
+    a.seq = seq;      // (from residue 10,000 on, the insertion code's column holds a digit: pdb.h)
+    a.icode = digitIcode ? ' ' : line[26];
     // (to the line's end, not columns 77-78: template.pdb's x holds the atom's slot, and from slot 10,000 on it is nine
     // characters in an eight-character field - every column after it one to the right, so a chlorine read " C" and was
     // written to the mmCIF as carbon; a one-letter element read blank and fell back to its name's first letter)
     a.element = line.size() > 76 ? trim(line.substr(76)) : std::string();
+    if (coords) for (int k = 0; k < 3; ++k) coords->push_back(xyz[k]);
     out.push_back(a);
   }
   return out;
@@ -144,6 +185,9 @@ inline std::vector<ScoreChain> scoreChains(const std::vector<ScoreAtom>& atoms) 
 inline std::vector<size_t> writeCif(const std::string& path, const std::vector<float>& x, const float* bfactors,
                                     const std::vector<ScoreAtom>& atoms,
                                     const std::vector<std::pair<size_t, size_t>>& links = {}) {
+  const size_t nCoords = x.size() / 3;
+  for (const ScoreAtom& a : atoms)
+    if (a.slot >= nCoords) throw std::runtime_error("atom slot out of coordinate bounds");
   const auto chains = scoreChains(atoms);
   bool hasPolymer = false;
   for (const auto& chain : chains) hasPolymer |= chain.polymer;

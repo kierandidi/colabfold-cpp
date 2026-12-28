@@ -96,13 +96,15 @@ struct PxChain { std::string sequence, kind, paired, unpaired; };
 
 // replaces the batch's MSA with Protenix's; `chains` one per fold chain (polymer chains in order). False, the batch
 // untouched, when no protein or RNA chain has an alignment
-inline bool applyProtenixMsa(Batch& b, const std::vector<PxChain>& chains) {
+inline bool applyProtenixMsa(Batch& b, const std::vector<PxChain>& chains, bool queryOnce = false) {
   const int T = b.tokens, C = (int)chains.size();
-  bool any = false;
-  for (auto& c : chains)
-    if ((c.kind == "protein" && (pxParse(c.unpaired).seqs.size() > 1 || pxParse(c.paired).seqs.size() > 1)) ||
-        (c.kind == "rna" && pxParse(c.unpaired).seqs.size() > 1))
-      any = true;
+  auto hasHits = [&](const std::string& text) {
+    return pxParse(text).seqs.size() > 1;
+  };
+  const bool any = std::any_of(chains.begin(), chains.end(), [&](const PxChain& c) {
+    return ((c.kind == "protein" || c.kind == "rna") && hasHits(c.unpaired)) ||
+           (c.kind == "protein" && hasHits(c.paired));
+  });
   if (!any) return false;
   std::set<std::string> uniqueProteins;
   for (auto& c : chains) if (c.kind == "protein") uniqueProteins.insert(c.sequence);
@@ -219,10 +221,24 @@ inline bool applyProtenixMsa(Batch& b, const std::vector<PxChain>& chains) {
       if (gaps) for (int t : toks) msa[(size_t)r * T + t] = query[t];
     }
   }
-  b.sequences = R; b.msa = std::move(msa); b.deletionMatrix = std::move(del);
-  b.msaMask.assign((size_t)R * T, 1);
-  for (int t = 0; t < T; ++t) if (!(b.seqMask[t] > 0)) for (int r = 0; r < R; ++r) b.msaMask[(size_t)r * T + t] = 0;
-  b.pairedRows = maxP;
+  int outRows = R;
+  if (queryOnce && R > 1) {
+    bool self = true;
+    for (int r = 1; r < R && self; ++r) {
+      for (int t = 0; t < T; ++t) {
+        if (b.seqMask[t] > 0 && msa[(size_t)r * T + t] != msa[t]) { self = false; break; }
+      }
+    }
+    if (self) outRows = 1;
+  }
+  if (outRows != R) {
+    msa.resize((size_t)outRows * T);
+    del.resize((size_t)outRows * T);
+  }
+  b.sequences = outRows; b.msa = std::move(msa); b.deletionMatrix = std::move(del);
+  b.msaMask.assign((size_t)outRows * T, 1);
+  for (int t = 0; t < T; ++t) if (!(b.seqMask[t] > 0)) for (int r = 0; r < outRows; ++r) b.msaMask[(size_t)r * T + t] = 0;
+  b.pairedRows = std::min(maxP, outRows);
   for (int t = 0; t < T; ++t) {
     const int c = chainOf[t], k = colOf[t];
     if (c < 0 || k < 0 || k >= up[c].cols || !(chains[c].kind == "protein" || chains[c].kind == "rna")) continue;

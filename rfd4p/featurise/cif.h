@@ -11,7 +11,9 @@
 // plausible is the worst kind: a mis-parsed occupancy or a dropped annotation reaches the model as
 // a number rather than as an error.
 #pragma once
+#include <cerrno>
 #include <charconv>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -106,7 +108,7 @@ inline vector<Token> tokenize(const string& text, bool strict = false) {
     size_t j = i;
     while (j < n) {
       const char c = text[j];
-      if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '#') break;
+      if (c == ' ' || c == '\t' || c == '\n' || c == '\r') break;
       ++j;
     }
     // Only unquoted control words are reserved. Keep block/frame identifiers and values intact.
@@ -242,9 +244,11 @@ inline vector<int> basepairPartners(std::string_view list) {
 
 inline int safeInt(const string& s, int fallback = 0) {
   if (unset(s)) return fallback;
+  errno = 0;
   char* end = nullptr;
   const long v = strtol(s.c_str(), &end, 10);
-  return end == s.c_str() ? fallback : (int)v;
+  if (end == s.c_str() || errno == ERANGE || v < INT_MIN || v > INT_MAX) return fallback;
+  return (int)v;
 }
 inline double safeFloat(const string& s, double fallback = NAN) {
   if (unset(s) || s == "nan" || s == "NaN") return fallback;
@@ -635,6 +639,7 @@ inline Annotations readAnnotations(const AtomSite& a, Block block,
                                    const vector<size_t>& selected) {
   Annotations out;
   auto cat = block.find("atom_site");
+  if (cat == block.end()) return out;
   // An older file keeps a one-value annotation in a `loop_` of its own, keyed by `idx0`: it becomes an
   // `_atom_site` column here. (Such a file's `mask_*` loops have no effect upstream, so they are left.)
   for (auto c = block.begin(); c != block.end();) {
@@ -850,9 +855,11 @@ vector<std::pair<int, int>> polymerBondsToAdd(const AtomSite& a, const vector<Bo
   for (size_t r = 0; r + 2 < starts.size(); ++r) {
     const int s1 = starts[r], e1 = starts[r + 1], s2 = starts[r + 1], e2 = starts[r + 2];
     if (a.chainId[s1] != a.chainId[s2]) continue;
-    if (a.resId[s2] - a.resId[s1] > 1) continue;
-    const std::pair<string, string> atoms1 = polymerizationAtoms(a.resName[s1], a.chainType[s1]);
-    const std::pair<string, string> atoms2 = polymerizationAtoms(a.resName[s2], a.chainType[s2]);
+    if ((int64_t)a.resId[s2] - (int64_t)a.resId[s1] > 1) continue;
+    const int ct1 = s1 < (int)a.chainType.size() ? a.chainType[s1] : -1;
+    const int ct2 = s2 < (int)a.chainType.size() ? a.chainType[s2] : -1;
+    const std::pair<string, string> atoms1 = polymerizationAtoms(a.resName[s1], ct1);
+    const std::pair<string, string> atoms2 = polymerizationAtoms(a.resName[s2], ct2);
     if (atoms1.first.empty() || atoms2.second.empty()) continue;
     const int idxIn = find(s2, e2, atoms2.second), idxOut = find(s1, e1, atoms1.first);
     if (idxIn < 0 || idxOut < 0) continue;

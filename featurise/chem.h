@@ -8,6 +8,8 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <functional>
 #include <cstdint>
@@ -347,18 +349,29 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
       else if (raw == "@@") chirality = 2;
       else fail("stereo class \"" + raw + "\" is not supported; only @ and @@ are");
     }
+    auto parseBoundedInt = [&](const std::string& raw, const char* label, long long lo, long long hi) -> int {
+      errno = 0;
+      char* end = nullptr;
+      const long long v = std::strtoll(raw.c_str(), &end, 10);
+      if (raw.empty() || end != raw.c_str() + raw.size() || errno == ERANGE || v < lo || v > hi)
+        fail(std::string(label) + " \"" + raw + "\" is out of range");
+      return (int)v;
+    };
     int hydrogens = 0;
-    if (m[4].matched) hydrogens = m[4].str() == "H" ? 1 : std::stoi(m[4].str().substr(1));
+    if (m[4].matched) hydrogens = m[4].str() == "H" ? 1 : parseBoundedInt(m[4].str().substr(1), "hydrogen count", 0, 99);
     int charge = 0;
     std::string chargeRaw = m[5].matched ? m[5].str() : "";
     if (!chargeRaw.empty()) {
       static const std::regex SIGNED(R"(^[+-]\d+$)");
-      if (std::regex_match(chargeRaw, SIGNED)) charge = std::stoi(chargeRaw);
-      else charge = (chargeRaw[0] == '+' ? 1 : -1) * (int)chargeRaw.size();
+      if (std::regex_match(chargeRaw, SIGNED)) charge = parseBoundedInt(chargeRaw, "charge", -99, 99);
+      else {
+        if (chargeRaw.size() > 99) fail("charge \"" + chargeRaw + "\" is out of range");
+        charge = (chargeRaw[0] == '+' ? 1 : -1) * (int)chargeRaw.size();
+      }
     }
     next = close + 1;
-    return makeAtom(symbol, aromatic, charge, isotope.empty() ? 0 : std::stoi(isotope), true, hydrogens, chirality,
-                    m[6].matched ? std::stoi(m[6].str()) : 0, true);
+    return makeAtom(symbol, aromatic, charge, isotope.empty() ? 0 : parseBoundedInt(isotope, "isotope", 0, 999), true,
+                    hydrogens, chirality, m[6].matched ? parseBoundedInt(m[6].str(), "atom map class", 0, INT_MAX) : 0, true);
   };
 
   while (position < smiles.size()) {
@@ -482,7 +495,9 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
         for (auto& st : lists[host])
           if (Bond& other = g.bonds[st.bond]; other.order == 1 && other.direction == 0)
             other.direction = (own.direction == '/') == ((own.from == host) != (other.from == host)) ? '/' : '\\';
-      g.atoms[host].hydrogens = (g.atoms[host].hasHydrogens ? g.atoms[host].hydrogens : 0) + 1;
+      const int curH = g.atoms[host].hasHydrogens ? g.atoms[host].hydrogens : 0;
+      if (curH >= INT_MAX) fail("SMILES hydrogen count overflow");
+      g.atoms[host].hydrogens = curH + 1;
       g.atoms[host].hasHydrogens = true;
       drop[index] = 1;
       any = true;

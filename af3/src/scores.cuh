@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <map>
 #include <string>
@@ -83,7 +84,10 @@ inline float maxAccessible(char aa) {
 }
 
 // coordinates as the PDB carries them (three decimals), which is what AF3 scores
-inline float pdbRound(float v) { char b[32]; snprintf(b, sizeof b, "%.3f", v); return std::strtof(b, nullptr); }
+inline float pdbRound(float v) {
+  if (!std::isfinite(v) || std::fabs(v) >= 1e9f) return v;
+  char b[32]; snprintf(b, sizeof b, "%.3f", v); return std::strtof(b, nullptr);
+}
 
 inline bool hasClash(const std::vector<ScoreAtom>& atoms, const std::vector<ScoreChain>& chains, const float* x) {
   struct P { float x, y, z; int chain, seq; };
@@ -98,23 +102,54 @@ inline bool hasClash(const std::vector<ScoreAtom>& atoms, const std::vector<Scor
   }
   if (pts.empty()) return false;
   const float R = 1.1f;
-  auto cell = [&](float v) { return (long)std::floor(v / R); };
-  std::unordered_map<long long, std::vector<int>> grid;
-  auto key = [](long a, long b, long c) { return ((a & 0x1FFFFF) << 42) | ((b & 0x1FFFFF) << 21) | (c & 0x1FFFFF); };
-  for (int i = 0; i < (int)pts.size(); ++i) grid[key(cell(pts[i].x), cell(pts[i].y), cell(pts[i].z))].push_back(i);
-  std::vector<char> clash(pts.size(), 0);
+  constexpr double MAX_CELL = 1e15;
+  auto toCell = [&](float v, int64_t& out) -> bool {
+    if (!std::isfinite(v)) return false;
+    const double q = std::floor((double)v / (double)R);
+    if (!std::isfinite(q) || q < -MAX_CELL || q > MAX_CELL) return false;
+    out = (int64_t)q;
+    return true;
+  };
+  std::unordered_map<uint64_t, std::vector<int>> grid;
+  auto key = [](int64_t a, int64_t b, int64_t c) -> uint64_t {
+    return (((uint64_t)a & 0x1FFFFFULL) << 42) | (((uint64_t)b & 0x1FFFFFULL) << 21) | ((uint64_t)c & 0x1FFFFFULL);
+  };
+  std::vector<uint8_t> inGrid(pts.size(), 0);
+  std::vector<std::array<int64_t, 3>> cells(pts.size());
+  std::vector<int> overflowPts;
   for (int i = 0; i < (int)pts.size(); ++i) {
-    long cx = cell(pts[i].x), cy = cell(pts[i].y), cz = cell(pts[i].z);
-    for (long dx = -1; dx <= 1 && !clash[i]; ++dx) for (long dy = -1; dy <= 1 && !clash[i]; ++dy)
-      for (long dz = -1; dz <= 1 && !clash[i]; ++dz) {
+    int64_t cx = 0, cy = 0, cz = 0;
+    if (toCell(pts[i].x, cx) && toCell(pts[i].y, cy) && toCell(pts[i].z, cz)) {
+      inGrid[i] = 1;
+      cells[i] = {cx, cy, cz};
+      grid[key(cx, cy, cz)].push_back(i);
+    } else if (std::isfinite(pts[i].x) && std::isfinite(pts[i].y) && std::isfinite(pts[i].z)) {
+      overflowPts.push_back(i);
+    }
+  }
+  std::vector<char> clash(pts.size(), 0);
+  auto testPair = [&](int i, int j) -> bool {
+    double ex = (double)pts[i].x - pts[j].x, ey = (double)pts[i].y - pts[j].y, ez = (double)pts[i].z - pts[j].z;
+    if (ex * ex + ey * ey + ez * ez > (double)R * R) return false;    // query_ball_point: distance <= r
+    const int64_t dseq = (int64_t)pts[i].seq - (int64_t)pts[j].seq;
+    return dseq > 1 || dseq < -1 || pts[i].chain != pts[j].chain;
+  };
+  for (int i = 0; i < (int)pts.size(); ++i) {
+    if (!inGrid[i]) continue;
+    const int64_t cx = cells[i][0], cy = cells[i][1], cz = cells[i][2];
+    for (int64_t dx = -1; dx <= 1 && !clash[i]; ++dx) for (int64_t dy = -1; dy <= 1 && !clash[i]; ++dy)
+      for (int64_t dz = -1; dz <= 1 && !clash[i]; ++dz) {
         auto it = grid.find(key(cx + dx, cy + dy, cz + dz));
         if (it == grid.end()) continue;
         for (int j : it->second) {
-          double ex = (double)pts[i].x - pts[j].x, ey = (double)pts[i].y - pts[j].y, ez = (double)pts[i].z - pts[j].z;
-          if (ex * ex + ey * ey + ez * ez > (double)R * R) continue;    // query_ball_point: distance <= r
-          if (std::abs(pts[i].seq - pts[j].seq) > 1 || pts[i].chain != pts[j].chain) { clash[i] = 1; break; }
+          if (testPair(i, j)) { clash[i] = 1; break; }
         }
       }
+  }
+  for (int i : overflowPts) {
+    for (int j : overflowPts) {
+      if (testPair(i, j)) { clash[i] = 1; break; }
+    }
   }
   std::map<int, std::pair<size_t, size_t>> perChain;      // chain -> (atoms, clashing)
   for (size_t i = 0; i < pts.size(); ++i) { auto& v = perChain[pts[i].chain]; v.first++; v.second += clash[i]; }
@@ -151,27 +186,54 @@ inline std::vector<int> dsspAccessibility(const std::vector<ScoreAtom>& atoms, c
   std::vector<float> acc(chain.residues.size(), 0.f);
   // neighbours through a grid of cells as wide as the largest interaction distance
   const float cellW = 2 * (1.87f + kWater);
-  auto cell = [&](float v) { return (long)std::floor(v / cellW); };
-  std::unordered_map<long long, std::vector<int>> grid;
-  auto key = [](long a, long b, long c) { return ((a & 0x1FFFFF) << 42) | ((b & 0x1FFFFF) << 21) | (c & 0x1FFFFF); };
-  for (int i = 0; i < (int)pts.size(); ++i) grid[key(cell(pts[i].x), cell(pts[i].y), cell(pts[i].z))].push_back(i);
+  constexpr double MAX_CELL = 1e15;
+  auto toCell = [&](float v, int64_t& out) -> bool {
+    if (!std::isfinite(v)) return false;
+    const double q = std::floor((double)v / (double)cellW);
+    if (!std::isfinite(q) || q < -MAX_CELL || q > MAX_CELL) return false;
+    out = (int64_t)q;
+    return true;
+  };
+  std::unordered_map<uint64_t, std::vector<int>> grid;
+  auto key = [](int64_t a, int64_t b, int64_t c) -> uint64_t {
+    return (((uint64_t)a & 0x1FFFFFULL) << 42) | (((uint64_t)b & 0x1FFFFFULL) << 21) | ((uint64_t)c & 0x1FFFFFULL);
+  };
+  std::vector<uint8_t> inGrid(pts.size(), 0);
+  std::vector<std::array<int64_t, 3>> cells(pts.size());
+  std::vector<int> overflowPts;
+  for (int i = 0; i < (int)pts.size(); ++i) {
+    int64_t cx = 0, cy = 0, cz = 0;
+    if (toCell(pts[i].x, cx) && toCell(pts[i].y, cy) && toCell(pts[i].z, cz)) {
+      inGrid[i] = 1;
+      cells[i] = {cx, cy, cz};
+      grid[key(cx, cy, cz)].push_back(i);
+    } else if (std::isfinite(pts[i].x) && std::isfinite(pts[i].y) && std::isfinite(pts[i].z)) {
+      overflowPts.push_back(i);
+    }
+  }
   std::vector<float> surface(pts.size(), 0.f);
   auto work = [&](int lo, int hi) {
     struct Cand { float x, y, z, r2, d; };
     std::vector<Cand> cands;
     for (int i = lo; i < hi; ++i) {
       const A& a = pts[i];
+      if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(a.z)) continue;
       cands.clear();
-      long cx = cell(a.x), cy = cell(a.y), cz = cell(a.z);
-      for (long dx = -1; dx <= 1; ++dx) for (long dy = -1; dy <= 1; ++dy) for (long dz = -1; dz <= 1; ++dz) {
-        auto it = grid.find(key(cx + dx, cy + dy, cz + dz));
-        if (it == grid.end()) continue;
-        for (int j : it->second) {
-          const A& b = pts[j];
-          float ex = b.x - a.x, ey = b.y - a.y, ez = b.z - a.z, d2 = ex * ex + ey * ey + ez * ez;
-          float test = (a.r + kWater) + (b.r + kWater); test *= test;
-          if (d2 < test && d2 > 0.0001f) cands.push_back({ ex, ey, ez, (b.r + kWater) * (b.r + kWater), d2 });
+      auto addCand = [&](int j) {
+        const A& b = pts[j];
+        float ex = b.x - a.x, ey = b.y - a.y, ez = b.z - a.z, d2 = ex * ex + ey * ey + ez * ez;
+        float test = (a.r + kWater) + (b.r + kWater); test *= test;
+        if (d2 < test && d2 > 0.0001f) cands.push_back({ ex, ey, ez, (b.r + kWater) * (b.r + kWater), d2 });
+      };
+      if (inGrid[i]) {
+        const int64_t cx = cells[i][0], cy = cells[i][1], cz = cells[i][2];
+        for (int64_t dx = -1; dx <= 1; ++dx) for (int64_t dy = -1; dy <= 1; ++dy) for (int64_t dz = -1; dz <= 1; ++dz) {
+          auto it = grid.find(key(cx + dx, cy + dy, cz + dz));
+          if (it == grid.end()) continue;
+          for (int j : it->second) addCand(j);
         }
+      } else {
+        for (int j : overflowPts) addCand(j);
       }
       std::sort(cands.begin(), cands.end(), [](const Cand& p, const Cand& q) { return p.d < q.d; });   // nearest first, as DSSP
       float radius = a.r + kWater, s = 0;

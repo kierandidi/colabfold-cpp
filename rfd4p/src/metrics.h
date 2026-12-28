@@ -15,6 +15,7 @@
 #include "symmetry.h"
 #include "../../featurise/jsmath.h"
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <stdexcept>
@@ -140,9 +141,12 @@ inline void designBonds(Array& a, const std::vector<AtomRecord>& rec, const Inpu
   };
   std::map<int, int> outOf;
   for (int i = 0; i < a.n; ++i) if (rec[i].inAt >= 0) outOf[rec[i].inAt] = i;
+  const size_t nInAtoms = in.inAtom.size() / IN_ATOM_WORDS;
   for (size_t k = 0; k + 2 < in.inBonds.size(); k += 3) {
-    const int sp = in.inAtom[(size_t)in.inBonds[k] * IN_ATOM_WORDS];
-    const int sq = in.inAtom[(size_t)in.inBonds[k + 1] * IN_ATOM_WORDS];
+    const int ia = in.inBonds[k], ib = in.inBonds[k + 1];
+    if (ia < 0 || ib < 0 || (size_t)ia >= nInAtoms || (size_t)ib >= nInAtoms) continue;
+    const int sp = in.inAtom[(size_t)ia * IN_ATOM_WORDS];
+    const int sq = in.inAtom[(size_t)ib * IN_ATOM_WORDS];
     if (sp < 0 || sq < 0) continue;
     const auto p = outOf.find(sp), q = outOf.find(sq);
     if (p != outOf.end() && q != outOf.end()) add(p->second, q->second, in.inBonds[k + 2]);
@@ -175,7 +179,7 @@ inline void designBonds(Array& a, const std::vector<AtomRecord>& rec, const Inpu
   }
   for (size_t r = 0; r + 2 < st.size(); ++r) {
     const int cur = sub[st[r]], nxt = sub[st[r + 1]];
-    if (a.chainId[nxt] != a.chainId[cur] || a.resId[nxt] - a.resId[cur] > 1) continue;
+    if (a.chainId[nxt] != a.chainId[cur] || (int64_t)a.resId[nxt] - (int64_t)a.resId[cur] > 1) continue;
     const std::string lc = linkType(a, cur), ln = linkType(a, nxt);
     std::string c, nn;
     if (peptideLink(lc) && peptideLink(ln)) { c = "C"; nn = "N"; }
@@ -319,19 +323,40 @@ inline Values unindexedInsertionMapping(const Array& a, const Inputs& in, const 
 
 inline Values clashMetrics(const Array& a, double threshold = 1.5) {
   const int n = a.n;
+  if (!std::isfinite(threshold) || threshold <= 0.0)
+    throw std::invalid_argument("clashMetrics: threshold must be finite and positive");
   std::set<std::pair<int, int>> bonded(a.bonds.begin(), a.bonds.end());
-  std::map<std::array<long, 3>, std::vector<int>> grid;
-  auto cellOf = [&](int i) {
-    return std::array<long, 3>{(long)std::floor(a.coord[i * 3] / threshold),
-                               (long)std::floor(a.coord[i * 3 + 1] / threshold),
-                               (long)std::floor(a.coord[i * 3 + 2] / threshold)};
+  std::map<std::array<int64_t, 3>, std::vector<int>> grid;
+  constexpr double MAX_CELL = 1e15;
+  std::vector<uint8_t> hasCell(n, 0);
+  std::vector<std::array<int64_t, 3>> cells(n);
+  std::vector<int> overflowAtoms;
+  auto isFiniteAtom = [&](int i) {
+    return std::isfinite(a.coord[i * 3]) && std::isfinite(a.coord[i * 3 + 1]) && std::isfinite(a.coord[i * 3 + 2]);
   };
-  for (int i = 0; i < n; ++i) grid[cellOf(i)].push_back(i);
+  for (int i = 0; i < n; ++i) {
+    if (!isFiniteAtom(i)) continue;
+    std::array<int64_t, 3> c{};
+    bool ok = true;
+    for (int k = 0; k < 3; ++k) {
+      const double q = std::floor((double)a.coord[i * 3 + k] / threshold);
+      if (!std::isfinite(q) || q < -MAX_CELL || q > MAX_CELL) { ok = false; break; }
+      c[k] = (int64_t)q;
+    }
+    if (ok) {
+      hasCell[i] = 1;
+      cells[i] = c;
+      grid[c].push_back(i);
+    } else {
+      overflowAtoms.push_back(i);
+    }
+  }
   struct Pair { int i, j; float d; };
   std::vector<Pair> pairs;
   for (int i = 0; i < n; ++i) {
-    const auto c = cellOf(i);
-    for (long dx = -1; dx <= 1; ++dx) for (long dy = -1; dy <= 1; ++dy) for (long dz = -1; dz <= 1; ++dz) {
+    if (!hasCell[i]) continue;
+    const auto c = cells[i];
+    for (int64_t dx = -1; dx <= 1; ++dx) for (int64_t dy = -1; dy <= 1; ++dy) for (int64_t dz = -1; dz <= 1; ++dz) {
       const auto it = grid.find({c[0] + dx, c[1] + dy, c[2] + dz});
       if (it == grid.end()) continue;
       for (const int j : it->second) {
@@ -339,6 +364,16 @@ inline Values clashMetrics(const Array& a, double threshold = 1.5) {
         const float d = dist32(a.coord, i, j);
         if (d <= threshold) pairs.push_back({i, j, d});
       }
+    }
+  }
+  for (const int i : overflowAtoms) {
+    for (int j = 0; j < n; ++j) {
+      if (j == i || !isFiniteAtom(j)) continue;
+      if (!hasCell[j] && j < i) continue;
+      const int u = std::min(i, j), v = std::max(i, j);
+      if (bonded.count({u, v}) || (a.crd[u] && a.crd[v])) continue;
+      const float d = dist32(a.coord, u, v);
+      if (d <= threshold) pairs.push_back({u, v, d});
     }
   }
   auto sameRes = [&](int i, int j) { return a.chainIid[i] == a.chainIid[j] && a.resId[i] == a.resId[j]; };
@@ -356,6 +391,7 @@ inline Values clashMetrics(const Array& a, double threshold = 1.5) {
     }
     int count = 0;
     for (double b : best) count += b < threshold;
+    if (n <= 0) return 0.0;
     return (double)count / n;
   };
   Values out = {{"frac_atoms_clashing_1p5A", fraction(-1)}};
@@ -399,7 +435,11 @@ inline Values bondLengthMetrics(const Array& a) {
 using V3 = std::array<float, 3>;
 inline V3 sub3(const V3& p, const V3& q) { return {q[0] - p[0], q[1] - p[1], q[2] - p[2]}; }
 inline float dot3(const V3& a, const V3& b) { return (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]; }
-inline V3 unit3(const V3& v) { const float l = (float)std::sqrt((double)dot3(v, v)); return {v[0] / l, v[1] / l, v[2] / l}; }
+inline V3 unit3(const V3& v) {
+  const float l = (float)std::sqrt((double)dot3(v, v));
+  if (!(l > 0.0f) || !std::isfinite(l)) return {NAN, NAN, NAN};
+  return {v[0] / l, v[1] / l, v[2] / l};
+}
 inline V3 cross3(const V3& a, const V3& b) {
   return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
@@ -479,7 +519,7 @@ inline std::vector<char> annotateSse(const Array& a) {
   }
   std::vector<int> breaks;
   for (int i = 1; i < a.n; ++i) {
-    const int d = a.resId[i] - a.resId[i - 1];
+    const int64_t d = (int64_t)a.resId[i] - (int64_t)a.resId[i - 1];
     if (d != 0 && d != 1) breaks.push_back(residueOf(i));
   }
   std::vector<V3> c;

@@ -13,6 +13,7 @@
 #pragma once
 #include "atoms.h"
 #include <charconv>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -265,6 +266,15 @@ class Parser {
  private:
   vector<Tok> toks_;
   size_t p_ = 0;
+  static constexpr int MAX_DEPTH = 256;
+  int depth_ = 0;
+  struct DepthGuard {
+    int& d;
+    explicit DepthGuard(int& depthRef) : d(depthRef) {
+      if (++d > MAX_DEPTH) { --d; throw SyntaxError("selection nesting depth limit exceeded"); }
+    }
+    ~DepthGuard() { --d; }
+  };
   const Tok& peek(size_t k = 0) const { return toks_[std::min(p_ + k, toks_.size() - 1)]; }
   bool isOp(const char* v, size_t k = 0) const { return peek(k).t == Tok::OP && peek(k).v == v; }
   bool isKw(const char* v, size_t k = 0) const { return peek(k).t == Tok::KW && peek(k).v == v; }
@@ -291,6 +301,7 @@ class Parser {
   Node andTest() { return boolOf("and", &Parser::notTest); }
   Node notTest() {
     if (isKw("not")) {
+      DepthGuard guard(depth_);
       ++p_;
       Node n{Node::UNARY};
       n.op = "not";
@@ -331,20 +342,29 @@ class Parser {
   }
   Node binary(Node (Parser::*next)(), std::initializer_list<const char*> ops) {
     Node left = (this->*next)();
+    int chainDepth = 0;
     for (;;) {
       const char* hit = nullptr;
       for (const char* o : ops) if (isOp(o)) hit = o;
       if (!hit) return left;
       ++p_;
+      Node right = (this->*next)();
+      if ((std::strcmp(hit, "&") == 0 || std::strcmp(hit, "|") == 0) &&
+          left.k == Node::BINOP && left.op == hit) {
+        left.kids.push_back(std::move(right));
+        continue;
+      }
+      if (++chainDepth + depth_ > MAX_DEPTH) throw SyntaxError("selection nesting depth limit exceeded");
       Node n{Node::BINOP};
       n.op = hit;
-      n.kids.push_back(left);
-      n.kids.push_back((this->*next)());
-      left = n;
+      n.kids.push_back(std::move(left));
+      n.kids.push_back(std::move(right));
+      left = std::move(n);
     }
   }
   Node factor() {
     if (isOp("+") || isOp("-") || isOp("~")) {
+      DepthGuard guard(depth_);
       Node n{Node::UNARY};
       n.op = peek().v;
       ++p_;
@@ -356,6 +376,7 @@ class Parser {
   Node power() {
     Node base = primary();
     if (isOp("**")) {
+      DepthGuard guard(depth_);
       ++p_;
       Node n{Node::BINOP};
       n.op = "**";
@@ -376,6 +397,7 @@ class Parser {
     Node node = atom();
     for (;;) {
       if (isOp("(")) {
+        DepthGuard guard(depth_);
         ++p_;
         Node call{Node::CALL};
         call.kids.push_back(node);   // the function, then the arguments
@@ -415,6 +437,7 @@ class Parser {
     }
     if (t.t == Tok::NAME) { ++p_; Node n{Node::NAME}; n.id = t.v; return n; }
     if (isOp("(")) {
+      DepthGuard guard(depth_);
       ++p_;
       if (isOp(")")) { ++p_; return Node{Node::TUPLE}; }
       Node first = expression();
@@ -433,6 +456,7 @@ class Parser {
       return first;
     }
     if (isOp("[")) {
+      DepthGuard guard(depth_);
       ++p_;
       Node n{Node::LIST};
       while (!isOp("]")) {
@@ -1044,9 +1068,10 @@ inline vector<Q> pathMask(const atoms::AtomArray& a, const string& query) {
 
 // ---------------------------------------------------------------- the evaluator
 
-inline Val evaluate(const Node& node, const atoms::AtomArray& a) {
+inline Val evaluate(const Node& node, const atoms::AtomArray& a, int evalDepth = 0) {
+  if (evalDepth > 256) throw Error("selection evaluation depth limit exceeded");
   const size_t n = a.n();
-  auto ev = [&](const Node& x) { return evaluate(x, a); };
+  auto ev = [&](const Node& x) { return evaluate(x, a, evalDepth + 1); };
   switch (node.k) {
     case Node::CONST: return scv(node.v);
     case Node::LIST:
@@ -1110,9 +1135,13 @@ inline Val evaluate(const Node& node, const atoms::AtomArray& a) {
     }
     case Node::BINOP: {
       if (node.op != "&" && node.op != "|") throw Error("Unsupported binary operation: " + node.op);
-      const vector<uint8_t> x = ensureBool(ev(node.kids[0]), n), y = ensureBool(ev(node.kids[1]), n);
+      vector<uint8_t> acc = ensureBool(ev(node.kids[0]), n);
+      for (size_t k = 1; k < node.kids.size(); ++k) {
+        const vector<uint8_t> rhs = ensureBool(ev(node.kids[k]), n);
+        for (size_t i = 0; i < n; ++i) acc[i] = node.op == "&" ? (acc[i] && rhs[i]) : (acc[i] || rhs[i]);
+      }
       vector<Q> out(n);
-      for (size_t i = 0; i < n; ++i) out[i] = qb(node.op == "&" ? (x[i] && y[i]) : (x[i] || y[i]));
+      for (size_t i = 0; i < n; ++i) out[i] = qb(acc[i]);
       return arrv(std::move(out));
     }
     case Node::UNARY: {

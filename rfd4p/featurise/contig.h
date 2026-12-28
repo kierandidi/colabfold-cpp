@@ -104,31 +104,27 @@ inline Token parseToken(const string& tok) {
     out.chainId = tok.substr(0, i);
     const size_t dash = tok.find('-', i);
     const string startStr = tok.substr(i, dash == string::npos ? string::npos : dash - i);
-    if (startStr.empty()) {
-      fprintf(stderr, "Malformed preserved-segment token: %s\n", tok.c_str());
-      exit(1);
-    }
-    for (const char c : startStr) {
-      if (!isdigit((unsigned char)c)) {
+    auto parsePreservedBound = [&](const string& s, int& dst) {
+      if (s.empty()) {
         fprintf(stderr, "Malformed preserved-segment token: %s\n", tok.c_str());
         exit(1);
       }
-    }
-    out.start = atoi(startStr.c_str());
-    out.end = out.start;
-    if (dash != string::npos) {
-      const string endStr = tok.substr(dash + 1);
-      if (endStr.empty()) {
-        fprintf(stderr, "Malformed preserved-segment token: %s\n", tok.c_str());
-        exit(1);
-      }
-      for (const char c : endStr) {
+      for (const char c : s) {
         if (!isdigit((unsigned char)c)) {
           fprintf(stderr, "Malformed preserved-segment token: %s\n", tok.c_str());
           exit(1);
         }
       }
-      out.end = atoi(endStr.c_str());
+      auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), dst);
+      if (ec != std::errc() || ptr != s.data() + s.size() || dst < 0) {
+        fprintf(stderr, "Malformed preserved-segment token: %s\n", tok.c_str());
+        exit(1);
+      }
+    };
+    parsePreservedBound(startStr, out.start);
+    out.end = out.start;
+    if (dash != string::npos) {
+      parsePreservedBound(tok.substr(dash + 1), out.end);
     }
     if (out.end < out.start) {
       fprintf(stderr, "Preserved segment %s has end < start (%d < %d).\n", tok.c_str(), out.end,
@@ -301,9 +297,11 @@ inline atoms::AtomArray insertExpandableSegment(const atoms::AtomArray* in, int 
     const int nAfter = (int)chainIndices.size() - nBefore;
     if (nBefore > 0) {
       const int prevResId = atoms_.site.resId[chainIndices[nBefore - 1]];
+      if (prevResId == std::numeric_limits<int>::max())
+        throw std::runtime_error("insertExpandableSegment: residue ID overflow (INT_MAX)");
       if (nAfter > 0) {
         const int nextResId = atoms_.site.resId[chainIndices[nBefore]];
-        if (nextResId > prevResId + 1) { sentinelResId = nextResId - 1; needsShift = false; }
+        if ((int64_t)nextResId > (int64_t)prevResId + 1) { sentinelResId = nextResId - 1; needsShift = false; }
         else { sentinelResId = prevResId + 1; needsShift = true; }
       } else { sentinelResId = prevResId + 1; needsShift = true; }
     } else {
@@ -415,7 +413,11 @@ inline atoms::AtomArray insertExpandableSegment(const atoms::AtomArray* in, int 
       const bool haveIid2 = !result.ids.chainIid.empty();
       for (size_t i = insertPosition + 1; i < result.n(); ++i) {
         const string& cv = haveIid2 ? result.ids.chainIid[i] : result.site.chainId[i];
-        if (cv == chainIdentifier && result.site.resId[i] >= sentinelResId) ++result.site.resId[i];
+        if (cv == chainIdentifier && result.site.resId[i] >= sentinelResId) {
+          if (result.site.resId[i] == std::numeric_limits<int>::max())
+            throw std::runtime_error("insertExpandableSegment: residue ID overflow while shifting");
+          ++result.site.resId[i];
+        }
       }
     }
     installSentinelBonds(result, insertPosition);

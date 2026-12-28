@@ -437,9 +437,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     int maxMsa = 16384;
     if (!args.option("max-msa").empty()) {
       double asked = jsNumberOf(args.option("max-msa"));
-      if (!(asked >= 1) || asked != std::floor(asked))
-        throw std::runtime_error("ESMFold2 Max MSA " + args.option("max-msa") + ": want a whole number of rows");
-      maxMsa = (int)asked;
+      maxMsa = toCheckedInt(asked, 1, std::numeric_limits<int>::max(), "ESMFold2 Max MSA " + args.option("max-msa"));
     }
     int depth = (int)std::min<size_t>((size_t)maxMsa, deepest);
     std::vector<int> rows((size_t)depth * T, GAP);

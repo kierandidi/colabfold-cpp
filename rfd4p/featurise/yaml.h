@@ -34,7 +34,8 @@ inline string keyText(const Json& v) {
   if (v.kind == Json::Bool) return v.b ? "true" : "false";
   if (v.kind == Json::Null) return "null";
   char buf[64];
-  if (v.n == (long long)v.n) snprintf(buf, sizeof buf, "%lld", (long long)v.n);
+  if (std::isfinite(v.n) && std::fabs(v.n) < 1e15 && v.n == (double)(long long)v.n)
+    snprintf(buf, sizeof buf, "%lld", (long long)v.n);
   else snprintf(buf, sizeof buf, "%.17g", v.n);
   return buf;
 }
@@ -45,6 +46,12 @@ inline string trimmed(const string& s) {
   return s.substr(a, b - a);
 }
 
+inline bool isUnescapedDoubleQuote(const string& s, size_t i) {
+  size_t bs = 0;
+  for (size_t j = i; j > 0 && s[j - 1] == '\\'; --j) ++bs;
+  return bs % 2 == 0;
+}
+
 inline string stripComment(const string& line) {
   bool inSingle = false, inDouble = false;
   for (size_t i = 0; i < line.size(); ++i) {
@@ -53,9 +60,7 @@ inline string stripComment(const string& line) {
       if (inSingle && i + 1 < line.size() && line[i + 1] == '\'') { ++i; continue; }
       inSingle = !inSingle;
     } else if (ch == '"' && !inSingle) {
-      size_t bs = 0;
-      for (size_t j = i; j > 0 && line[j - 1] == '\\'; --j) ++bs;
-      if (bs % 2 == 0) inDouble = !inDouble;
+      if (isUnescapedDoubleQuote(line, i)) inDouble = !inDouble;
     } else if (ch == '#' && !inSingle && !inDouble) {
       if (i == 0 || isspace((unsigned char)line[i - 1])) return line.substr(0, i);
     }
@@ -120,7 +125,7 @@ inline vector<string> splitTopLevel(const string& s, char sep) {
       continue;
     }
     if (ch == '"' && !inSingle) {
-      if (i == 0 || s[i - 1] != '\\') inDouble = !inDouble;
+      if (isUnescapedDoubleQuote(s, i)) inDouble = !inDouble;
       buf += ch;
       continue;
     }
@@ -146,7 +151,7 @@ inline long topLevelColon(const string& s) {
       continue;
     }
     if (ch == '"' && !inSingle) {
-      if (i == 0 || s[i - 1] != '\\') inDouble = !inDouble;
+      if (isUnescapedDoubleQuote(s, i)) inDouble = !inDouble;
       continue;
     }
     if (!inSingle && !inDouble) {
@@ -158,7 +163,10 @@ inline long topLevelColon(const string& s) {
   return -1;
 }
 
-inline Json flow(const string& text) {
+inline constexpr int MAX_DEPTH = 256;
+
+inline Json flow(const string& text, int depth = 0) {
+  if (depth >= MAX_DEPTH) throw std::runtime_error("YAML nesting depth limit exceeded");
   const string s = trimmed(text);
   if (s.size() >= 2 && s.front() == '{' && s.back() == '}') {
     Json obj = object();
@@ -169,7 +177,7 @@ inline Json flow(const string& text) {
       if (p.empty()) continue;
       const long c = topLevelColon(p);
       if (c < 0) throw std::runtime_error("Invalid YAML flow mapping entry: " + p);
-      put(obj, keyText(scalar(p.substr(0, (size_t)c))), flow(p.substr((size_t)c + 1)));
+      put(obj, keyText(scalar(p.substr(0, (size_t)c))), flow(p.substr((size_t)c + 1), depth + 1));
     }
     return obj;
   }
@@ -179,7 +187,7 @@ inline Json flow(const string& text) {
     if (inner.empty()) return arr;
     for (const string& part : splitTopLevel(inner, ',')) {
       const string p = trimmed(part);
-      if (!p.empty()) arr.a.push_back(flow(p));
+      if (!p.empty()) arr.a.push_back(flow(p, depth + 1));
     }
     return arr;
   }
@@ -241,10 +249,19 @@ class Reader {
   struct Line { size_t indent; string content; };
   vector<Line> lines_;
   size_t pos_ = 0;
+  int depth_ = 0;
+  struct DepthGuard {
+    int& d;
+    explicit DepthGuard(int& depthRef) : d(depthRef) {
+      if (++d > MAX_DEPTH) { --d; throw std::runtime_error("YAML nesting depth limit exceeded"); }
+    }
+    ~DepthGuard() { --d; }
+  };
   static bool isItem(const string& c) { return c.rfind("- ", 0) == 0 || c == "-"; }
   static Json valueOf(const string& v) { return v[0] == '{' || v[0] == '[' ? flow(v) : scalar(v); }
 
   Json block(size_t minIndent) {
+    DepthGuard guard(depth_);
     if (pos_ >= lines_.size() || lines_[pos_].indent < minIndent) return Json{};
     if (isItem(lines_[pos_].content)) {
       Json arr = array();

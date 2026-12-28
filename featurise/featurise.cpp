@@ -147,7 +147,7 @@ static int resolveMain(int argc, char** argv) {
   try {
     lf::Json request = lf::parseJson(lf::readFile(argv[1]));
     std::string out = argv[2];
-    if (system(("mkdir -p " + lf::search::shellQuote(out)).c_str()) != 0) throw std::runtime_error("cannot create " + out);
+    if (system(("mkdir -p -- " + lf::search::shellQuote(out)).c_str()) != 0) throw std::runtime_error("cannot create " + out);
     const lf::Json* entities = request.get("entities");
     struct Row { int chain; const lf::Json* t; };
     std::vector<Row> rows;
@@ -158,7 +158,11 @@ static int resolveMain(int argc, char** argv) {
         std::string type = field(&e, "type");
         if (type == "contact") continue;
         const lf::Json* c = e.get("copies");
-        int copies = c && c->isNumber() ? (int)c->n : 1;
+        int copies = 1;
+        if (c && c->isNumber()) {
+          if (!std::isfinite(c->n) || c->n < 0 || c->n > 10000) throw std::runtime_error("invalid copies");
+          copies = (int)c->n;
+        }
         for (int copy = 0; copy < copies; ++copy) {
           if (type != "protein" && type != "dna" && type != "rna") continue;
           const lf::Json* t = e.get("template");
@@ -189,6 +193,8 @@ static int resolveMain(int argc, char** argv) {
           // parseSource: "1QYS_A", "1QYS:A" or an accession; a four-character id is the PDB's
           size_t cut = source.find_first_of("_:");
           std::string id = lf::upper(source.substr(0, cut));
+          if (id.empty() || id[0] == '.' || id.find_first_of("/\\?# \t\r\n") != std::string::npos)
+            throw std::runtime_error("invalid template identifier: " + source);
           std::string chain = cut == std::string::npos ? "" : source.substr(cut + 1, source.find_first_of("_:", cut + 1) - cut - 1);
           std::vector<std::string> urls;
           if (kind == "pdb") {
@@ -200,6 +206,7 @@ static int resolveMain(int argc, char** argv) {
             const lf::Json* first = entries.isArray() && !entries.a.empty() ? &entries.a[0] : nullptr;
             std::string url = field(first, "pdbUrl");
             if (url.empty()) throw std::runtime_error("AlphaFold DB has no structure for " + id);
+            if (!lf::search::isHttpUrl(url)) throw std::runtime_error("AlphaFold DB returned unsupported URL scheme: " + url);
             urls = {url};
           }
           std::string last;

@@ -24,12 +24,23 @@ int main() {
       "  - {_target_: bioemu2.steering.BondLengthPotential, sigma_tolerance: 0.25}\n"));
   assert(flow.size() == 1 && flow[0].kind == "BondLengthPotential" && flow[0].sigmaTolerance == 0.25);
 
-  // Nested flow collection in a list item produces the intended nested-flow diagnostic.
+  // Nested flow collection in a list item parses cleanly (matching shared/bioemu2/potentials-yaml.js).
+  const auto nested = be2steer::potentialSpecs(be2steer::parseSimpleYaml(
+      "potentials:\n"
+      "  - {_target_: SymmetricChainCOMPotential, parameters: {buffer: 1.0}}\n"));
+  assert(nested.size() == 1 && nested[0].kind == "SymmetricChainCOMPotential" && nested[0].params.at("buffer").at(0.5) == 1.0);
+
+  // Duplicate keys in flow mappings and non-mapping parameters: are refused.
   expectThrows([] {
-    be2steer::parseSimpleYaml(
+    be2steer::parseSimpleYaml("x: {a: 1, a: 2}\n");
+  }, "given twice");
+  expectThrows([] {
+    be2steer::potentialSpecs(be2steer::parseSimpleYaml(
         "potentials:\n"
-        "  - {_target_: SymmetricChainCOMPotential, parameters: {buffer: 1.0}}\n");
-  }, "nested flow collection");
+        "  - _target_: BondLengthPotential\n"
+        "    sigma_tolerance: 1.0\n"
+        "    parameters: 123\n"));
+  }, "parameters must be a mapping");
 
   // 2. PiecewiseStepFunction validates values.size() == thresholds.size() + 1 at parse time.
   expectThrows([] {
