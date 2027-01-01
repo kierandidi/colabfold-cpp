@@ -528,7 +528,9 @@ namespace search_detail {
 
 inline constexpr int MAX_SUBMIT_RETRIES = 60;
 inline constexpr int MAX_POLL_WAIT_RETRIES = 60;
-inline constexpr int MAX_POLL_ATTEMPTS = 720;
+// 0 = keep waiting while the server reports PENDING/RUNNING (matching the existing client and JS);
+// callers may pass a positive limit to runJobWith() to cap total status polls.
+inline constexpr int MAX_POLL_ATTEMPTS = 0;
 
 inline bool isSafeTicket(std::string_view sv) noexcept {
   if (sv.empty() || sv.size() > 256 || sv == "." || sv == "..") return false;
@@ -579,12 +581,18 @@ inline std::string runJobWith(const std::string& base, const std::string& query,
   while (status == "UNKNOWN" || status == "PENDING" || status == "RUNNING" || status == "RATELIMIT") {
     if (status == "UNKNOWN" || status == "RATELIMIT") {
       if (++pollWaitRetries > maxWaitRetries)
-        throw std::runtime_error("MMseqs2 status polling exceeded " + std::to_string(maxWaitRetries) + " consecutive " + status + " retries");
+        throw std::runtime_error(
+            "MMseqs2 status polling exceeded " + std::to_string(maxWaitRetries) +
+            " consecutive " + status + " retries for ticket " + ticket + "; check " +
+            base + "ticket/" + ticket + " before resubmitting");
     } else {
       pollWaitRetries = 0;
     }
-    if (++pollAttempts > maxPollAttempts)
-      throw std::runtime_error("MMseqs2 status polling exceeded " + std::to_string(maxPollAttempts) + " attempts");
+    if (maxPollAttempts > 0 && ++pollAttempts > maxPollAttempts)
+      throw std::runtime_error(
+          "MMseqs2 status polling exceeded " + std::to_string(maxPollAttempts) +
+          " attempts for ticket " + ticket + "; check " + base + "ticket/" + ticket +
+          " or download " + base + "result/download/" + ticket + " once complete without resubmitting");
     report(status == "RUNNING" ? "running" : "queued");
     doPause();
     std::string ignored;

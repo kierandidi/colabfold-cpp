@@ -173,7 +173,8 @@ int main() {
   {
     int step = 0;
     int pauses = 0;
-    check(throwsRuntime([&] {
+    std::string errMsg;
+    try {
       (void)lf::search::search_detail::runJobWith(
           "https://api.colabfold.com/", ">101\nACDE\n", "msa", "env", {},
           [&](const std::string&, const auto*, const std::string&) {
@@ -182,14 +183,18 @@ int main() {
           },
           [&] { ++pauses; }, [](const std::string& b) { return b; },
           /*maxSubmitRetries=*/2, /*maxWaitRetries=*/2, /*maxPollAttempts=*/10);
-    }),
-          "runJobWith throws when consecutive UNKNOWN polls exceed maxWaitRetries");
+    } catch (const std::runtime_error& e) {
+      errMsg = e.what();
+    }
+    check(!errMsg.empty() && errMsg.find("ticket/ok_1") != std::string::npos,
+          "runJobWith throws with ticket resume URL when consecutive UNKNOWN polls exceed maxWaitRetries");
     check(pauses == 3, "runJobWith stops after 1 initial poll + 2 UNKNOWN wait retries");
   }
   {
     int step = 0;
     int pauses = 0;
-    check(throwsRuntime([&] {
+    std::string errMsg;
+    try {
       (void)lf::search::search_detail::runJobWith(
           "https://api.colabfold.com/", ">101\nACDE\n", "msa", "env", {},
           [&](const std::string&, const auto*, const std::string&) {
@@ -198,9 +203,30 @@ int main() {
           },
           [&] { ++pauses; }, [](const std::string& b) { return b; },
           /*maxSubmitRetries=*/2, /*maxWaitRetries=*/2, /*maxPollAttempts=*/3);
-    }),
-          "runJobWith throws when total poll attempts exceed maxPollAttempts");
+    } catch (const std::runtime_error& e) {
+      errMsg = e.what();
+    }
+    check(!errMsg.empty() &&
+              errMsg.find("https://api.colabfold.com/ticket/ok_2") != std::string::npos &&
+              errMsg.find("https://api.colabfold.com/result/download/ok_2") != std::string::npos,
+          "runJobWith throws with ticket and download URLs when explicit maxPollAttempts is exceeded");
     check(pauses == 3, "runJobWith pauses exactly maxPollAttempts times");
+  }
+  {
+    int step = 0;
+    int pauses = 0;
+    const std::string longOut = lf::search::search_detail::runJobWith(
+        "https://api.colabfold.com/", ">101\nACDE\n", "msa", "env", {},
+        [&](const std::string&, const auto*, const std::string&) {
+          const int cur = step++;
+          if (cur == 0) return std::string("{\"id\":\"long_job\",\"status\":\"PENDING\"}");
+          if (cur <= 800) return std::string(cur <= 400 ? "{\"status\":\"PENDING\"}" : "{\"status\":\"RUNNING\"}");
+          if (cur == 801) return std::string("{\"status\":\"COMPLETE\"}");
+          return std::string("LONG_TAR");
+        },
+        [&] { ++pauses; }, [](const std::string& b) { return b; });
+    check(longOut == "LONG_TAR" && pauses == 801,
+          "runJobWith default keeps waiting through long PENDING/RUNNING queues (>720 polls)");
   }
   {
     std::vector<std::string> urls;
