@@ -7,6 +7,7 @@
 // 🔴 NO LIBRARY: curl and gzip, the two programs every Linux box and every Colab runtime has, run as children - so a
 // native fold depends on nothing a fresh runtime has to install.
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -49,13 +50,20 @@ inline std::string apiUrl() {
 // every request's User-Agent (as curl flags): AlphaFold DB answers curl's own with a 403 on its files and a
 // bare name with a 403 on its API (measured 2026-10-12); a compatible-style name gets through to every host this calls
 inline const std::string CURL_AGENT = " -A 'Mozilla/5.0 (compatible; localfold)'";
-inline std::string shellQuote(const std::string& s) {
+LF_PART_FN(3) std::string shellQuote(const std::string& s)
+#if LF_PART_HAS(3)
+{
   std::string out = "'";
   for (char c : s) { if (c == '\'') out += "'\\''"; else out += c; }
   return out + "'";
 }
+#else
+;
+#endif
 
-inline std::string runCapture(const std::string& command, int& status, size_t maxBytes = 0) {
+LF_PART_FN(3) std::string runCapture(const std::string& command, int& status, size_t maxBytes = 0)
+#if LF_PART_HAS(3)
+{
   struct PopenGuard {
     FILE* p = nullptr;
     ~PopenGuard() { if (p) pclose(p); }
@@ -74,6 +82,9 @@ inline std::string runCapture(const std::string& command, int& status, size_t ma
   status = pclose(p);
   return out;
 }
+#else
+;
+#endif
 
 struct Response { int status = 0; std::string body; };
 
@@ -94,7 +105,9 @@ inline bool isHttpUrl(const std::string& url) {
 // did not finish: a truncated body is not a body). No overall time cap: a long chain's result is ~100 MB and the server
 // sends it slowly enough that a 600 s cap cut bacillaene's chain 5 short twice (2026-10-13); a stall (under 1 KB/s for
 // two minutes) is what ends a request instead
-inline Response httpOnce(const std::string& url, const std::vector<std::pair<std::string, std::string>>* form) {
+LF_PART_FN(5) Response httpOnce(const std::string& url, const std::vector<std::pair<std::string, std::string>>* form)
+#if LF_PART_HAS(5)
+{
   if (!isHttpUrl(url)) throw std::runtime_error("unsupported URL scheme: " + url);
   char tmpl[] = "/tmp/localfold-http-XXXXXX";
   int fd = mkstemp(tmpl);
@@ -118,9 +131,14 @@ inline Response httpOnce(const std::string& url, const std::vector<std::pair<std
   r.body = readFile(tmpl);
   return r;
 }
+#else
+;
+#endif
 
 // request(): five attempts, retrying 429 and 5xx (and a connection that failed) with 0.5, 1, 2, 4, 8 s between
-inline std::string request(const std::string& url, const std::vector<std::pair<std::string, std::string>>* form, const std::string& label) {
+LF_PART_FN(5) std::string request(const std::string& url, const std::vector<std::pair<std::string, std::string>>* form, const std::string& label)
+#if LF_PART_HAS(5)
+{
   std::string last;
   for (int attempt = 0; attempt < 5; ++attempt) {
     Response r = httpOnce(url, form);
@@ -134,8 +152,13 @@ inline std::string request(const std::string& url, const std::vector<std::pair<s
   }
   throw std::runtime_error(last.empty() ? label + " failed" : last);
 }
+#else
+;
+#endif
 
-inline std::string gunzip(const std::string& bytes) {
+LF_PART_FN(5) std::string gunzip(const std::string& bytes)
+#if LF_PART_HAS(5)
+{
   char tmpl[] = "/tmp/localfold-gz-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) throw std::runtime_error("cannot make a temporary file");
@@ -154,6 +177,9 @@ inline std::string gunzip(const std::string& bytes) {
   if (status != 0) throw std::runtime_error("the MMseqs2 result did not decompress");
   return out;
 }
+#else
+;
+#endif
 
 namespace search_detail {
 
@@ -178,7 +204,9 @@ inline bool isJsWs(unsigned char c) noexcept {
 }
 
 // Exact bit-for-bit equivalent of jsNumberOf(std::string(sv)) without heap allocation on common tokens.
-inline double jsNumberView(std::string_view sv) {
+LF_PART_FN(3) double jsNumberView(std::string_view sv)
+#if LF_PART_HAS(3)
+{
   size_t a = 0, b = sv.size();
   while (a < b && isJsWs((unsigned char)sv[a])) ++a;
   while (b > a && isJsWs((unsigned char)sv[b - 1])) --b;
@@ -222,6 +250,9 @@ inline double jsNumberView(std::string_view sv) {
   buf[t.size()] = '\0';
   return std::strtod(buf, nullptr);
 }
+#else
+;
+#endif
 
 inline bool isAsciiAlnum(unsigned char c) noexcept {
   return (unsigned)(c - '0') < 10u || (unsigned)(c - 'A') < 26u || (unsigned)(c - 'a') < 26u;
@@ -304,15 +335,22 @@ inline std::vector<std::pair<std::string, std::string>> readTarFiles(const std::
   return files;
 }
 
-inline const std::string* findFile(const std::vector<std::pair<std::string, std::string>>& files, const std::string& suffix) {
+LF_PART_FN(3) const std::string* findFile(const std::vector<std::pair<std::string, std::string>>& files, const std::string& suffix)
+#if LF_PART_HAS(3)
+{
   for (auto& [path, bytes] : files)
     if (path == suffix || (path.size() > suffix.size() && path.compare(path.size() - suffix.size() - 1, std::string::npos, "/" + suffix) == 0))
       return &bytes;
   return nullptr;
 }
+#else
+;
+#endif
 
 // queryBlock: the \0-separated block whose first line is >id
-inline std::string queryBlock(const std::string& contents, int queryId) {
+LF_PART_FN(3) std::string queryBlock(const std::string& contents, int queryId)
+#if LF_PART_HAS(3)
+{
   char headBuf[24];
   const int headLen = std::snprintf(headBuf, sizeof(headBuf), ">%d", queryId);
   const std::string_view head(headBuf, (size_t)headLen);
@@ -360,11 +398,16 @@ inline std::string queryBlock(const std::string& contents, int queryId) {
   }
   throw std::runtime_error("MMseqs2 result does not contain query " + std::to_string(queryId));
 }
+#else
+;
+#endif
 
 struct Hit { std::string id, chain, target; double identity, evalue, bits, queryStart, templateStart; std::string cigar; };
 using Hits = std::map<int, std::vector<Hit>>;
 
-inline Hits extractTemplateHits(const std::vector<std::pair<std::string, std::string>>& files) {
+LF_PART_FN(3) Hits extractTemplateHits(const std::vector<std::pair<std::string, std::string>>& files)
+#if LF_PART_HAS(3)
+{
   Hits hits;
   const std::string* m8 = findFile(files, "pdb70.m8");
   if (!m8 || m8->empty()) return hits;
@@ -427,6 +470,9 @@ inline Hits extractTemplateHits(const std::vector<std::pair<std::string, std::st
   }
   return hits;
 }
+#else
+;
+#endif
 
 inline std::string normalizedSequence(const std::string& s) {
   std::string v;
@@ -445,8 +491,10 @@ inline std::string normalizedSequence(const std::string& s) {
 }
 
 // runMmseqs2Job / generateMmseqs2Msa's loop: submit, wait while the server is busy, download, decompress
-inline std::string runJob(const std::string& query, const std::string& endpoint, const std::string& mode,
-                          const std::function<void(const std::string&)>& say) {
+LF_PART_FN(3) std::string runJob(const std::string& query, const std::string& endpoint, const std::string& mode,
+                          const std::function<void(const std::string&)>& say)
+#if LF_PART_HAS(3)
+{
   std::string base = apiUrl();
   std::vector<std::pair<std::string, std::string>> form = {{"q", query}, {"mode", mode}};
   std::mt19937 rng(std::random_device{}());
@@ -477,11 +525,16 @@ inline std::string runJob(const std::string& query, const std::string& endpoint,
   say("downloading");
   return gunzip(request(base + "result/download/" + ticket, nullptr, "MMseqs2 result download"));
 }
+#else
+;
+#endif
 
 struct Searched { std::string a3m; Hits hits; };
 
 // generateMmseqs2Msa: one chain - UniRef's block and the environmental one, each opening with its own query
-inline Searched searchOne(const std::string& sequenceValue, const std::function<void(const std::string&)>& say) {
+LF_PART_FN(3) Searched searchOne(const std::string& sequenceValue, const std::function<void(const std::string&)>& say)
+#if LF_PART_HAS(3)
+{
   std::string sequence = normalizedSequence(sequenceValue);
   auto files = readTarFiles(runJob(">101\n" + sequence + "\n", "msa", "env", say));
   const std::string* uniref = findFile(files, "uniref.a3m");
@@ -494,9 +547,14 @@ inline Searched searchOne(const std::string& sequenceValue, const std::function<
   s.hits = extractTemplateHits(files);
   return s;
 }
+#else
+;
+#endif
 
 // generateMmseqs2PairedMsa: the distinct chains' paired rows, one A3M each
-inline std::vector<std::string> searchPaired(const std::vector<std::string>& unique, const std::function<void(const std::string&)>& say) {
+LF_PART_FN(3) std::vector<std::string> searchPaired(const std::vector<std::string>& unique, const std::function<void(const std::string&)>& say)
+#if LF_PART_HAS(3)
+{
   std::string query;
   for (size_t i = 0; i < unique.size(); ++i) query += ">" + std::to_string(101 + i) + "\n" + unique[i] + "\n";
   auto files = readTarFiles(runJob(query, "pair", "pairgreedy", say));
@@ -513,9 +571,14 @@ inline std::vector<std::string> searchPaired(const std::vector<std::string>& uni
   }
   return out;
 }
+#else
+;
+#endif
 
 // fetchMmseqs2Templates: the server's mmCIF for each "<pdb>_<chain>" target, by lower-case name
-inline std::map<std::string, std::string> fetchTemplates(const std::vector<std::string>& targets) {
+LF_PART_FN(5) std::map<std::string, std::string> fetchTemplates(const std::vector<std::string>& targets)
+#if LF_PART_HAS(5)
+{
   std::vector<std::string> wanted;
   for (auto& t : targets)
     if (search_detail::isTemplateShape(t) && std::find(wanted.begin(), wanted.end(), t) == wanted.end()) wanted.push_back(t);
@@ -532,6 +595,9 @@ inline std::map<std::string, std::string> fetchTemplates(const std::vector<std::
   }
   return structures;
 }
+#else
+;
+#endif
 
 namespace search_detail {
 
@@ -576,7 +642,9 @@ inline bool isNonGappedRaw(std::string_view raw) noexcept {
   return false;
 }
 
-inline std::vector<int> dedupUnpairedRows(const detail::RawA3m& u, const detail::RawA3m* p, int maxKeep) {
+LF_PART_FN(1) std::vector<int> dedupUnpairedRows(const detail::RawA3m& u, const detail::RawA3m* p, int maxKeep)
+#if LF_PART_HAS(1)
+{
   std::vector<int> kept;
   const int uDepth = u.depth();
   if (uDepth <= 0 || maxKeep == 0) return kept;
@@ -652,10 +720,15 @@ inline std::vector<int> dedupUnpairedRows(const detail::RawA3m& u, const detail:
   }
   return kept;
 }
+#else
+;
+#endif
 
-inline void appendRowAlignedRaw(std::string& out, const std::vector<detail::RawA3m>& al,
+LF_PART_FN(1) void appendRowAlignedRaw(std::string& out, const std::vector<detail::RawA3m>& al,
                                 const std::vector<const std::vector<int>*>* rowIdx,
-                                const std::vector<int>* limitDepths, bool includeQuery) {
+                                const std::vector<int>* limitDepths, bool includeQuery)
+#if LF_PART_HAS(1)
+{
   const size_t nChains = al.size();
   int depth = 0;
   std::vector<int> depths(nChains);
@@ -713,9 +786,14 @@ inline void appendRowAlignedRaw(std::string& out, const std::vector<detail::RawA
     out.push_back('\n');
   }
 }
+#else
+;
+#endif
 
-inline void appendUnpairedRaw(std::string& out, const std::vector<detail::RawA3m>& al,
-                              const std::vector<std::vector<int>>* rowIdx, bool includeQuery) {
+LF_PART_FN(4) void appendUnpairedRaw(std::string& out, const std::vector<detail::RawA3m>& al,
+                              const std::vector<std::vector<int>>* rowIdx, bool includeQuery)
+#if LF_PART_HAS(4)
+{
   const size_t nChains = al.size();
   std::vector<char> scratch;
   size_t addBytes = 0;
@@ -760,9 +838,14 @@ inline void appendUnpairedRaw(std::string& out, const std::vector<detail::RawA3m
     }
   }
 }
+#else
+;
+#endif
 
-inline void appendMultimerRaw(std::string& out, const std::vector<detail::RawA3m>& al,
-                              const std::vector<std::vector<int>>* rowIdx, bool includeQuery) {
+LF_PART_FN(1) void appendMultimerRaw(std::string& out, const std::vector<detail::RawA3m>& al,
+                              const std::vector<std::vector<int>>* rowIdx, bool includeQuery)
+#if LF_PART_HAS(1)
+{
   const size_t nChains = al.size();
   std::vector<std::string> qSeq(nChains);
   std::vector<char> scratch;
@@ -849,6 +932,9 @@ inline void appendMultimerRaw(std::string& out, const std::vector<detail::RawA3m
     }
   }
 }
+#else
+;
+#endif
 
 inline void appendForRaw(std::string& out, const std::string& model, const std::vector<detail::RawA3m>& al,
                          const std::vector<std::vector<int>>* rowIdx, bool includeQuery) {
@@ -878,7 +964,9 @@ inline std::string stripJoinedQuery(const std::vector<detail::RawA3m>& al) {
 }  // namespace search_detail
 
 // ---------------------------------------------------------------- shared/input/chains.js
-inline std::string mergeUnpairedChainA3ms(const std::vector<std::string>& texts) {
+LF_PART_FN(1) std::string mergeUnpairedChainA3ms(const std::vector<std::string>& texts)
+#if LF_PART_HAS(1)
+{
   if (texts.empty()) throw std::runtime_error("at least one chain A3M is required");
   std::vector<detail::RawA3m> raw;
   std::vector<uint8_t> ok;
@@ -906,7 +994,12 @@ inline std::string mergeUnpairedChainA3ms(const std::vector<std::string>& texts)
   }
   return out + "\n";
 }
-inline std::string mergeChainA3ms(const std::vector<std::string>& texts) {
+#else
+;
+#endif
+LF_PART_FN(1) std::string mergeChainA3ms(const std::vector<std::string>& texts)
+#if LF_PART_HAS(1)
+{
   if (texts.empty()) throw std::runtime_error("at least one chain A3M is required");
   std::vector<detail::RawA3m> raw;
   std::vector<uint8_t> ok;
@@ -951,7 +1044,12 @@ inline std::string mergeChainA3ms(const std::vector<std::string>& texts) {
   }
   return out + "\n";
 }
-inline std::string concatenateA3mBlocks(const std::string& pairedText, const std::string& unpairedText) {
+#else
+;
+#endif
+LF_PART_FN(4) std::string concatenateA3mBlocks(const std::string& pairedText, const std::string& unpairedText)
+#if LF_PART_HAS(4)
+{
   detail::RawA3m pr, ur;
   if (detail::tryParseA3mRaw(pairedText, false, pr, 8) && detail::tryParseA3mRaw(unpairedText, false, ur, 8)) {
     std::vector<char> sp, su;
@@ -977,7 +1075,12 @@ inline std::string concatenateA3mBlocks(const std::string& pairedText, const std
   for (size_t r = 1; r < u.raw.size(); ++r) out += "\n>" + u.descriptions[r] + "\n" + u.raw[r];
   return out + "\n";
 }
-inline std::string deduplicateUnpairedAgainstPaired(const std::string& unpairedText, const std::string& pairedText) {
+#else
+;
+#endif
+LF_PART_FN(4) std::string deduplicateUnpairedAgainstPaired(const std::string& unpairedText, const std::string& pairedText)
+#if LF_PART_HAS(4)
+{
   if (pairedText.empty()) return unpairedText;
   detail::RawA3m pr, ur;
   if (detail::tryParseA3mRaw(pairedText, false, pr, 8) && detail::tryParseA3mRaw(unpairedText, false, ur, 8)) {
@@ -1000,10 +1103,15 @@ inline std::string deduplicateUnpairedAgainstPaired(const std::string& unpairedT
   }
   return out + "\n";
 }
+#else
+;
+#endif
 
 // cropA3mRows / nonGappedRows / MULTIMER_MSA_CROP (shared/input/chains.js): AF-Multimer's crop_chains
 const int MULTIMER_MSA_CROP = 2048;
-inline std::string cropA3mRows(const std::string& text, int rows) {
+LF_PART_FN(4) std::string cropA3mRows(const std::string& text, int rows)
+#if LF_PART_HAS(4)
+{
   detail::RawA3m raw;
   if (detail::tryParseA3mRaw(text, false, raw, 8)) {
     const int n = std::min(std::max(rows, 0), raw.depth());
@@ -1023,6 +1131,9 @@ inline std::string cropA3mRows(const std::string& text, int rows) {
     out += (out.empty() ? "" : "\n") + (">" + a.descriptions[r]) + "\n" + a.raw[r];
   return out + "\n";
 }
+#else
+;
+#endif
 inline int nonGappedRows(const std::string& text) {
   detail::RawA3m raw;
   if (detail::tryParseA3mRaw(text, false, raw, 8)) {

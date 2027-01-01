@@ -1,5 +1,6 @@
 // Shared atom records and mmCIF output for native folding backends.
 #pragma once
+#include "featurise/feat_parts.h"
 #include <cerrno>
 #include <charconv>
 #include <climits>
@@ -502,13 +503,18 @@ inline std::string outputChainLabel(int asym, const std::vector<std::string>& na
   return std::string(p, (size_t)(buf + sizeof(buf) - p));
 }
 inline std::string chainLabel(int asym) { return outputChainLabel(asym, chainNames()); }
-inline const std::map<std::string, char>& aminoAcids() {
+LF_PART_FN(0) const std::map<std::string, char>& aminoAcids()
+#if LF_PART_HAS(0)
+{
   static const std::map<std::string, char> m = {
     {"ALA", 'A'}, {"ARG", 'R'}, {"ASN", 'N'}, {"ASP", 'D'}, {"CYS", 'C'}, {"GLN", 'Q'}, {"GLU", 'E'},
     {"GLY", 'G'}, {"HIS", 'H'}, {"ILE", 'I'}, {"LEU", 'L'}, {"LYS", 'K'}, {"MET", 'M'}, {"PHE", 'F'},
     {"PRO", 'P'}, {"SER", 'S'}, {"THR", 'T'}, {"TRP", 'W'}, {"TYR", 'Y'}, {"VAL", 'V'}};
   return m;
 }
+#else
+;
+#endif
 inline bool isNucleotide(const std::string& r) {
   return structure_detail::isNucleotideView(r);
 }

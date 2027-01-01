@@ -1,6 +1,6 @@
 #pragma once
 // The featurisers compile in several objects at once (standalone_tools.cpp and standalone_part1..8.cpp, each with its
-// LF_FEAT_PART). The body of a large function stands in one part only and what it alone calls goes with it.
+// LF_FEAT_PART). The body of a large function, or of one that several parts call, stands in one part only.
 // Part 8 supplies the shared RFD4P tables. EF2 reads the same declarations when rescoring.
 // Without LF_FEAT_PART (one-file programs, tests, other ports) these are inline functions as ever.
 //     LF_PART_FN(2) int f(int x)

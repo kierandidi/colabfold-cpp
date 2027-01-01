@@ -1,5 +1,6 @@
 // Prediction-method categories from Boltz-2's boltz/data/const.py.
 #pragma once
+#include "feat_parts.h"
 #include <cctype>
 #include <optional>
 #include <stdexcept>
@@ -9,7 +10,9 @@
 
 namespace lf {
 
-inline int boltzMethodId(std::string method) {
+LF_PART_FN(0) int boltzMethodId(std::string method)
+#if LF_PART_HAS(0)
+{
   for (char& c : method) c = (char)std::tolower((unsigned char)c);
   static const std::vector<std::pair<std::string, int>> methods = {
     {"md", 0}, {"x-ray diffraction", 1}, {"electron microscopy", 2}, {"solution nmr", 3},
@@ -23,6 +26,9 @@ inline int boltzMethodId(std::string method) {
   throw std::runtime_error("unknown Boltz-2 --method='" + method +
                            "' (use md, 'x-ray diffraction', 'electron microscopy', 'solution nmr', or another Boltz-2 category)");
 }
+#else
+;
+#endif
 
 // An absent override stays absent: old inputs keep the backend's X-ray default.
 inline std::optional<int> boltzMethodOption(const std::vector<std::string>& flags,

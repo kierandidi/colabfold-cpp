@@ -140,7 +140,9 @@ struct Graph {
 };
 struct Step { int atom; double order; int bond; };
 
-inline std::vector<std::vector<Step>> adjacency(const Graph& g) {
+LF_PART_FN(7) std::vector<std::vector<Step>> adjacency(const Graph& g)
+#if LF_PART_HAS(7)
+{
   const size_t n = g.atoms.size();
   std::vector<std::vector<Step>> lists(n);
   for (size_t i = 0; i < g.bonds.size(); ++i) {
@@ -154,6 +156,9 @@ inline std::vector<std::vector<Step>> adjacency(const Graph& g) {
   }
   return lists;
 }
+#else
+;
+#endif
 
 inline int elementIndex(const std::string& symbol) {   // ELEMENT_SYMBOLS.indexOf(symbol)
   const size_t len = symbol.size();
@@ -195,7 +200,9 @@ inline int aromaticValenceOf(int element) {
   }
 }
 
-inline void kekulize(Graph& g) {
+LF_PART_FN(7) void kekulize(Graph& g)
+#if LF_PART_HAS(7)
+{
   std::vector<int> aromaticBonds;
   aromaticBonds.reserve(g.bonds.size());
   for (size_t i = 0; i < g.bonds.size(); ++i) if (g.bonds[i].order == 1.5) aromaticBonds.push_back((int)i);
@@ -280,8 +287,13 @@ inline void kekulize(Graph& g) {
   }
   for (int i : aromaticBonds) g.bonds[i].order = matched[i] ? 2 : 1;
 }
+#else
+;
+#endif
 
-inline void delocalizeCharges(Graph& g) {
+LF_PART_FN(7) void delocalizeCharges(Graph& g)
+#if LF_PART_HAS(7)
+{
   const size_t n = g.atoms.size();
   std::vector<int> degree(n, 0);
   for (const auto& b : g.bonds) { ++degree[b.from]; ++degree[b.to]; }
@@ -329,6 +341,9 @@ inline void delocalizeCharges(Graph& g) {
     for (auto& a : arms) { g.bonds[a.index].hasGeometryOrder = true; g.bonds[a.index].geometryOrder = mean; }
   }
 }
+#else
+;
+#endif
 
 // ---------------------------------------------------------------- smiles.js
 // rdkitBondOrder: chain bonds as created, then the ring closures by digit and then as they closed (RDKit's order)
@@ -344,7 +359,9 @@ inline std::vector<int> rdkitBondOrder(const std::vector<Bond>& bonds) {
 }
 
 // rdkitCleanUp: RDKit's MolOps::cleanUp (nitro and N#N zwitterions, C=P(=O)X, perchlorate-like halogens)
-inline void rdkitCleanUp(Graph& g) {
+LF_PART_FN(7) void rdkitCleanUp(Graph& g)
+#if LF_PART_HAS(7)
+{
   auto& atoms = g.atoms;
   auto& bonds = g.bonds;
   // Fast O(N+B) pre-check: skip bond reordering & adjacency allocation when no atom qualifies
@@ -425,8 +442,13 @@ inline void rdkitCleanUp(Graph& g) {
     }
   }
 }
+#else
+;
+#endif
 
-inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
+LF_PART_FN(7) Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false)
+#if LF_PART_HAS(7)
+{
   std::string smiles = trimWs(text);
   if (smiles.empty()) throw std::runtime_error("an empty SMILES");
   if (smiles.find('>') != std::string::npos) throw std::runtime_error("reaction SMILES (`>`) is not a ligand");
@@ -814,6 +836,9 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
   }
   return g;
 }
+#else
+;
+#endif
 
 // ---------------------------------------------------------------- rings.js (a BigInt bond vector as words)
 struct Bits {
@@ -851,7 +876,9 @@ struct Bits {
   bool operator>(const Bits& o) const { return o < *this; }
 };
 
-inline std::vector<std::vector<int>> smallestRings(const Graph& g) {
+LF_PART_FN(7) std::vector<std::vector<int>> smallestRings(const Graph& g)
+#if LF_PART_HAS(7)
+{
   const int n = (int)g.atoms.size(), m = (int)g.bonds.size();
   if (n < 3 || m < 3) return {};
   // Flat CSR adjacency (2 allocations instead of n per-atom vectors)
@@ -1098,6 +1125,9 @@ inline std::vector<std::vector<int>> smallestRings(const Graph& g) {
   }
   return chosen;
 }
+#else
+;
+#endif
 
 inline std::vector<bool> bondsInRings(const Graph& g, const std::vector<std::vector<int>>& rings) {
   std::set<std::pair<int, int>> inRing;
@@ -1114,7 +1144,9 @@ inline std::vector<bool> bondsInRings(const Graph& g, const std::vector<std::vec
 // ---------------------------------------------------------------- stereo.js
 // writtenNeighbourOrder: the neighbours as written, -1 standing for the hydrogen (a merged [H] in its written place,
 // else an implicit one after the preceding atom); false when a bond is unaccounted for
-inline bool writtenNeighbourOrder(const Graph& g, const std::vector<std::vector<Step>>& lists, int index, std::vector<int>& order) {
+LF_PART_FN(0) bool writtenNeighbourOrder(const Graph& g, const std::vector<std::vector<Step>>& lists, int index, std::vector<int>& order)
+#if LF_PART_HAS(0)
+{
   order.clear();
   size_t numbers = 0;
   bool marker = false;
@@ -1131,6 +1163,9 @@ inline bool writtenNeighbourOrder(const Graph& g, const std::vector<std::vector<
   }
   return true;
 }
+#else
+;
+#endif
 
 struct Centre { int atom; int neighbours[4]; int sign; };
 inline std::vector<Centre> chiralCentres(const Graph& g) {
@@ -4775,9 +4810,14 @@ LF_PART_FN(7) std::vector<Component> smilesComponentsBatch(const std::vector<std
 ;
 #endif
 
-inline Component smilesComponent(const std::string& smiles, const std::string& code) {
+LF_PART_FN(0) Component smilesComponent(const std::string& smiles, const std::string& code)
+#if LF_PART_HAS(0)
+{
   return std::move(smilesComponentsBatch({{smiles, code}})[0]);
 }
+#else
+;
+#endif
 
 
 // canonicallyNamed (canon-rank.js): a SMILES component's heavy atoms renamed SYMBOL + (RDKit canonical rank + 1), the
@@ -4803,7 +4843,9 @@ inline Component canonicallyNamed(Component c, std::map<std::string, std::string
 
 // a dictionary component's bonds typed by RDKit's aromaticity, as Boltz-2's mols/ hold them: pdbx_aromatic_flag is N on
 // guanine's six-ring, uracil, a pyridone. A metal complex is returned unchanged.
-inline Component rdkitAromatic(Component c) {
+LF_PART_FN(2) Component rdkitAromatic(Component c)
+#if LF_PART_HAS(2)
+{
   static const std::set<int> organic = {5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 52, 53};
   Graph g;
   std::map<std::string, int> index;
@@ -4853,5 +4895,8 @@ inline Component rdkitAromatic(Component c) {
   }
   return c;
 }
+#else
+;
+#endif
 
 }  // namespace lf::chem

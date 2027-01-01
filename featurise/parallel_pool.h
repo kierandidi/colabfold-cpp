@@ -2,6 +2,7 @@
 // Keeping maxParallelThreads() and parallelFor() in one header ensures every caller shares a single
 // ODR-consistent definition regardless of header include order.
 #pragma once
+#include "feat_parts.h"
 
 #include <algorithm>
 #include <atomic>
@@ -163,7 +164,9 @@ class ParallelPool {
     } catch (const std::system_error&) {}
   }
 
-  void workerLoop(size_t wid, uint64_t myGen) noexcept {
+  LF_PART_FN(3) void workerLoop(size_t wid, uint64_t myGen) noexcept
+#if LF_PART_HAS(3)
+  {
     inWorker() = true;
     for (;;) {
       void (*fn)(void*, size_t, size_t, size_t) = nullptr;
@@ -202,6 +205,9 @@ class ParallelPool {
       }
     }
   }
+#else
+  ;
+#endif
 
   std::atomic<bool> busy_{false};
   std::mutex mu_;

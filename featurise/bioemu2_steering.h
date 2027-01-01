@@ -3,6 +3,7 @@
 // conventions are documented there; this transcribes. The integer tables are the JavaScript's arrays; the bounds its
 // Float32Arrays; the references (bond_ref, angle_ref) its doubles.
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -949,9 +950,11 @@ inline void smoothFiniteFlatScalar(double* BIOEMU2_RESTRICT flatU, double* BIOEM
 
 #if LF_BIOEMU2_STEERING_X86_AVX512 && !defined(__CUDACC__)
 __attribute__((target("avx512f"), noinline))
-inline void smoothFiniteFlatAvx512F(double* BIOEMU2_RESTRICT flatU, double* BIOEMU2_RESTRICT flatL,
+LF_PART_FN(2) void smoothFiniteFlatAvx512F(double* BIOEMU2_RESTRICT flatU, double* BIOEMU2_RESTRICT flatL,
                                     double* BIOEMU2_RESTRICT snapU, double* BIOEMU2_RESTRICT snapL,
-                                    int n, int nPad8, int rowStride) noexcept {
+                                    int n, int nPad8, int rowStride) noexcept
+#if LF_PART_HAS(2)
+{
   constexpr int B = boundsBlockRows;
   for (int kb = 0; kb < n; kb += B) {
     const int kEnd = (kb + B < n) ? (kb + B) : n;
@@ -1120,13 +1123,18 @@ inline void smoothFiniteFlatAvx512F(double* BIOEMU2_RESTRICT flatU, double* BIOE
     }
   }
 }
+#else
+;
+#endif
 #endif
 
 #if LF_BIOEMU2_STEERING_X86_AVX2 && !defined(__CUDACC__)
 __attribute__((target("avx2"), noinline))
-inline void smoothFiniteFlatAvx2(double* BIOEMU2_RESTRICT flatU, double* BIOEMU2_RESTRICT flatL,
+LF_PART_FN(2) void smoothFiniteFlatAvx2(double* BIOEMU2_RESTRICT flatU, double* BIOEMU2_RESTRICT flatL,
                                  double* BIOEMU2_RESTRICT snapU, double* BIOEMU2_RESTRICT snapL,
-                                 int n, int nPad8, int rowStride) noexcept {
+                                 int n, int nPad8, int rowStride) noexcept
+#if LF_PART_HAS(2)
+{
   constexpr int B = boundsBlockRows;
   for (int kb = 0; kb < n; kb += B) {
     const int kEnd = (kb + B < n) ? (kb + B) : n;
@@ -1263,6 +1271,9 @@ inline void smoothFiniteFlatAvx2(double* BIOEMU2_RESTRICT flatU, double* BIOEMU2
     }
   }
 }
+#else
+;
+#endif
 #endif
 #undef BIOEMU2_RESTRICT
 }  // namespace detail
@@ -1278,7 +1289,9 @@ inline void smoothFiniteFlatAvx2(double* BIOEMU2_RESTRICT flatU, double* BIOEMU2
 //
 // Only the flat case. On a saturated ring the cis-to-trans range is already TIGHTER than RDKit's
 // (cyclohexane 1.368 against 1.467, glucose 1.085-1.124 against 1.274-1.389), so those keep it.
-inline ComponentBounds componentBounds(const tier2::Comp& c, bool planarRings = false) {
+LF_PART_FN(2) ComponentBounds componentBounds(const tier2::Comp& c, bool planarRings = false)
+#if LF_PART_HAS(2)
+{
   using namespace tier2;
   ComponentBounds out;
   if (c.names.size() > (size_t)INT32_MAX) throw std::runtime_error("BioEmu2: too many component atoms");
@@ -1536,6 +1549,9 @@ inline ComponentBounds componentBounds(const tier2::Comp& c, bool planarRings = 
   }
   return out;
 }
+#else
+;
+#endif
 
 
 inline LigandTables ligandTables(const Features& F, const CcdReader& ccd,

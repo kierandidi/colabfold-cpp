@@ -1,6 +1,7 @@
 // Which checkpoint a model directory holds (af3-any-model's published file):
 // the native loader's findBlob rule (one *.bin.zst, or the one its .source names), shared by every featuriser.
 #pragma once
+#include "feat_parts.h"
 
 #include <cstdlib>
 #include <dirent.h>
@@ -13,7 +14,9 @@
 namespace lf {
 
 // the selected checkpoint's path in `dir` (one *.bin.zst, or the one its .source names); throws when it selects none
-inline std::string checkpointPath(const std::string& dir) {
+LF_PART_FN(2) std::string checkpointPath(const std::string& dir)
+#if LF_PART_HAS(2)
+{
   std::vector<std::string> found;
   if (DIR* d = opendir(dir.c_str())) {
     while (dirent* e = readdir(d)) {
@@ -34,6 +37,9 @@ inline std::string checkpointPath(const std::string& dir) {
                              "; select one checkpoint with .source");
   return dir + "/" + found[0];
 }
+#else
+;
+#endif
 
 // the checkpoint's file name with its storage suffix gone (`model_1_multimer_v3`, `esmfold2_lm600m`): the
 // selected file, a symlink's target included

@@ -13,6 +13,7 @@
 // Included by inchi_order.h, after chem.h and canon_rank.h (rdkitViewOfGraph, rankMolAtoms, rdkitCleanUp,
 // rdkitBondOrder, parseSmiles).
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -703,7 +704,9 @@ struct SearchState {
   int initSize = 0;
 };
 
-inline int makeBlossom(Network& net, SearchState& st, int u, int v, int iuv, int bu, int bv) {
+LF_PART_FN(0) int makeBlossom(Network& net, SearchState& st, int u, int v, int iuv, int bu, int bv)
+#if LF_PART_HAS(0)
+{
   auto& sw = st.sw;
   auto& base = st.base;
   auto& tree = st.tree;
@@ -753,6 +756,9 @@ inline int makeBlossom(Network& net, SearchState& st, int u, int v, int iuv, int
   }
   return w;
 }
+#else
+;
+#endif
 
 inline int findPathCap(Network& net, std::vector<SE>& sw, int x, int y, int deltaIn) {
   int delta = deltaIn;
@@ -765,7 +771,9 @@ inline int findPathCap(Network& net, std::vector<SE>& sw, int x, int y, int delt
   return delta;
 }
 
-inline void pullFlow(Network& net, std::vector<SE>& sw, int x, int y, int delta, int reverse, bool change) {
+LF_PART_FN(0) void pullFlow(Network& net, std::vector<SE>& sw, int x, int y, int delta, int reverse, bool change)
+#if LF_PART_HAS(0)
+{
   const int w = sw[y].first;
   const int z = secondVertex(net, sw[y]);
   const int iwz = sw[y].second;
@@ -779,10 +787,15 @@ inline void pullFlow(Network& net, std::vector<SE>& sw, int x, int y, int delta,
     if (z != y) pullFlow(net, sw, prim(y), prim(z), delta, 1 - reverse, change);
   }
 }
+#else
+;
+#endif
 
 }  // namespace restore_detail
 
-inline int balancedNetworkSearchWithState(Network& net, restore_detail::SearchState& st, bool change = true) {
+LF_PART_FN(0) int balancedNetworkSearchWithState(Network& net, restore_detail::SearchState& st, bool change = true)
+#if LF_PART_HAS(0)
+{
   using namespace restore_detail;
   const int nVerts = (int)net.vertices.size();
   const int n2 = 2 * nVerts + 2;
@@ -896,6 +909,9 @@ inline int balancedNetworkSearchWithState(Network& net, restore_detail::SearchSt
   }
   return 0;
 }
+#else
+;
+#endif
 
 // BalancedNetworkSearch: one augmenting path, breadth first from s. Returns the augmentation (0 when none exists).
 // `change` false finds the path and leaves the flows as they were.

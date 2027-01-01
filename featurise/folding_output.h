@@ -29,7 +29,9 @@ inline std::vector<std::string> chainIdsOf(const Json& body) {
   else ids.push_back(string(id, "chain ID"));
   return ids;
 }
-inline std::vector<std::string> orderedChains(const Json& job) {
+LF_PART_FN(0) std::vector<std::string> orderedChains(const Json& job)
+#if LF_PART_HAS(0)
+{
   std::vector<std::string> polymers, ligands;
   const auto* seq = job.get("sequences");
   if (!seq || !seq->isArray()) throw std::runtime_error("Prepared job lacks sequences");
@@ -41,6 +43,9 @@ inline std::vector<std::string> orderedChains(const Json& job) {
   polymers.insert(polymers.end(), ligands.begin(), ligands.end());
   return polymers;
 }
+#else
+;
+#endif
 inline int numbered(const Json& job, const char* key, const std::string& chain, int position) {
   const auto* map = job.get(key);
   const auto* vals = map ? map->get(chain) : nullptr;
@@ -59,13 +64,18 @@ struct EndpointHash {
   }
 };
 inline Edge edge(Endpoint a, Endpoint b) { return b < a ? Edge{b,a} : Edge{a,b}; }
-inline Endpoint endpoint(const Category& cat, const std::string& prefix, size_t row) {
+LF_PART_FN(0) Endpoint endpoint(const Category& cat, const std::string& prefix, size_t row)
+#if LF_PART_HAS(0)
+{
   const auto author = at(cat, prefix + "auth_seq_id", row);
   const auto label = at(cat, prefix + "label_seq_id", row);
   return {at(cat, prefix + "label_asym_id", row),
       integer(number(jsNumberOf(absent(author) ? label : author)), "output residue", INT32_MIN),
       at(cat, prefix + "label_atom_id", row)};
 }
+#else
+;
+#endif
 
 namespace out_detail {
 
@@ -890,7 +900,9 @@ inline void formatCifLoopRows(const std::vector<const std::string*>& colData, si
   flush();
 }
 
-inline std::string fastSerializeCif(const Block& block, const std::string& name = "fold", bool allowParallel = false) {
+LF_PART_FN(0) std::string fastSerializeCif(const Block& block, const std::string& name = "fold", bool allowParallel = false)
+#if LF_PART_HAS(0)
+{
   size_t est = 32;
   for (const auto& [cat, columns] : block) {
     if (columns.empty()) continue;
@@ -953,6 +965,9 @@ inline std::string fastSerializeCif(const Block& block, const std::string& name 
   }
   return out;
 }
+#else
+;
+#endif
 
 }  // namespace out_detail
 
@@ -1496,8 +1511,10 @@ inline void aggregate(Json& summary, const Json& full, bool hasConfidence, bool 
   field(summary, "chain_plddt") = std::move(chainPlddt); field(summary, "chain_pae") = std::move(chainPae); field(summary, "chain_pair_pae") = std::move(pair);
 }
 
-inline bool optionalTerminalOxt(const Block& source, size_t row, const Json& job,
-                                const rfd4p::cif::AtomSite& atoms, const std::vector<rfd4p::cif::Bond>& bonds) {
+LF_PART_FN(0) bool optionalTerminalOxt(const Block& source, size_t row, const Json& job,
+                                const rfd4p::cif::AtomSite& atoms, const std::vector<rfd4p::cif::Bond>& bonds)
+#if LF_PART_HAS(0)
+{
   const auto& sites = source.at("atom_site");
   const auto [chain, residue, atom] = endpoint(sites, "", row);
   const auto aa = aminoAcids().find(at(sites, "label_comp_id", row));
@@ -1547,8 +1564,13 @@ inline bool optionalTerminalOxt(const Block& source, size_t row, const Json& job
   }
   return false;
 }
+#else
+;
+#endif
 
-inline void restoreAnnotations(Block& predicted, const Block& source, const Json& job) {
+LF_PART_FN(0) void restoreAnnotations(Block& predicted, const Block& source, const Json& job)
+#if LF_PART_HAS(0)
+{
   const auto origIt = source.find("atom_site");
   if (origIt == source.end()) return;
   const auto& original = origIt->second;
@@ -1721,6 +1743,9 @@ inline void restoreAnnotations(Block& predicted, const Block& source, const Json
     predicted[name] = std::move(restored);
   }
 }
+#else
+;
+#endif
 
 inline std::map<std::string,std::string> mapChains(const std::vector<std::string>& native, const Json& job, const std::string& model) {
   const auto requested = orderedChains(job);

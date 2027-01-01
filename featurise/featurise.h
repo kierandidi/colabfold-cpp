@@ -296,8 +296,10 @@ inline void writeAtomName(std::vector<int>& target, int flat, const std::string&
   for (int c = 0; c < 4; ++c) target[flat * 4 + c] = c < (int)text.size() ? (unsigned char)text[c] - 32 : 0;
 }
 
-inline void atomGathers(Batch& b, const std::vector<int>& realAtoms, const std::vector<int>& pseudoBetaSlot,
-                        bool paddedKeys, bool qblockKeys) {
+LF_PART_FN(6) void atomGathers(Batch& b, const std::vector<int>& realAtoms, const std::vector<int>& pseudoBetaSlot,
+                        bool paddedKeys, bool qblockKeys)
+#if LF_PART_HAS(6)
+{
   int tokens = b.tokens, dense = b.dense;
   if (tokens < 0 || dense < 0 || (dense == 0 && (!realAtoms.empty() || tokens > 0)))
     throw std::runtime_error("atomGathers: invalid tokens or dense width");
@@ -355,6 +357,9 @@ inline void atomGathers(Batch& b, const std::vector<int>& realAtoms, const std::
   b.keys = keys;
   b.atomCount = atomCount;
 }
+#else
+;
+#endif
 
 // protenix's and OpenDDE's leaving groups at the declared bonds (shared/af3/featurise/declared-leaving.js): the atoms
 // (indices into the component) of the first `count` leaving groups at `centre`, within [from, from + length)
@@ -389,7 +394,9 @@ inline std::vector<int> leavingGroups(const Component& c, int from, int length, 
   return out;
 }
 // featurise.js standardCode: a standard residue's CCD code from its chain's letter, or ""
-inline std::string standardCode(const std::string& kind, char letter) {
+LF_PART_FN(6) std::string standardCode(const std::string& kind, char letter)
+#if LF_PART_HAS(6)
+{
   static const std::map<char, std::string> three = {{'A', "ALA"}, {'R', "ARG"}, {'N', "ASN"}, {'D', "ASP"}, {'C', "CYS"},
     {'Q', "GLN"}, {'E', "GLU"}, {'G', "GLY"}, {'H', "HIS"}, {'I', "ILE"}, {'L', "LEU"}, {'K', "LYS"}, {'M', "MET"},
     {'F', "PHE"}, {'P', "PRO"}, {'S', "SER"}, {'T', "THR"}, {'W', "TRP"}, {'Y', "TYR"}, {'V', "VAL"}};
@@ -398,6 +405,9 @@ inline std::string standardCode(const std::string& kind, char letter) {
   if (kind == "rna") return std::string("ACGU").find(letter) != std::string::npos && letter ? std::string(1, letter) : "";
   return "";
 }
+#else
+;
+#endif
 // featurise.js proteinLetterAatype: a CCD one-letter code in AF3's amino-acid order, else the unknown amino acid
 inline int proteinLetterAatype(const std::string& letter) {
   static const std::string letters = "ARNDCQEGHILKMFPSTWYV";

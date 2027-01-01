@@ -9,6 +9,7 @@
 // `.cif.zst`, but a reader that trusted the name would refuse a decompressed copy under its
 // original name and accept a plain file somebody renamed.
 #pragma once
+#include "feat_parts.h"
 #include <dlfcn.h>
 #include <cstdio>
 #include <cstdlib>
@@ -105,8 +106,10 @@ struct FileGuard {
  * size - a stream written without one reports UNKNOWN and a reader that trusted the field would
  * allocate nothing and silently return an empty structure.
  */
-inline std::string decompress(const std::string& in, const char* what = "input",
-                              size_t maxBytes = (size_t)1ULL << 30) {
+LF_PART_FN(3) std::string decompress(const std::string& in, const char* what = "input",
+                              size_t maxBytes = (size_t)1ULL << 30)
+#if LF_PART_HAS(3)
+{
   const Api& z = api(what);
   auto create = z.create; auto init = z.init; auto step = z.step; auto isError = z.isError; auto errName = z.errName;
   auto release = z.release;
@@ -159,6 +162,9 @@ inline std::string decompress(const std::string& in, const char* what = "input",
     throw std::runtime_error(std::string(what) + ": zstd: truncated stream");
   return out;
 }
+#else
+;
+#endif
 
 /**
  * A zstd file decompressed a piece at a time into `sink(bytes, n)`, which returns false to stop early: a reader that

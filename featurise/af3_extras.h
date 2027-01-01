@@ -3,6 +3,7 @@
 // (template-features.js chiralCentres) and OpenDDE's structural tokens (structural-tokens.js structuralLayout /
 // structuralBatch, cpu/af3/structure/structural-expander.js structuralPairFeatures).
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -76,7 +77,9 @@ inline std::vector<int> af3ContactClasses(const Batch& b) {
 // gemmi's tabulated one-letter code, upper-cased, when it is one of the twenty - and X for every code gemmi does not
 // tabulate (HY3, ...), however the CCD names its parent. Every such code in the CCD (48,965 entries, ~/common/components.cif)
 // run through that function under gemmi 0.6.5 (chai-lab's pin, gemmi~=0.6.3); the twenty standard codes are not listed
-inline const std::map<std::string, char>& chaiEsmLetters() {
+LF_PART_FN(2) const std::map<std::string, char>& chaiEsmLetters()
+#if LF_PART_HAS(2)
+{
   static const std::map<std::string, char> m = {
     {"0AF", 'W'}, {"0TD", 'D'}, {"1MA", 'A'}, {"1MG", 'G'}, {"2MA", 'A'}, {"2MG", 'G'}, {"4OC", 'C'}, {"5CM", 'C'},
     {"6MZ", 'A'}, {"7MG", 'G'}, {"8OG", 'G'}, {"A", 'A'}, {"ABA", 'A'}, {"AGM", 'R'}, {"AIB", 'A'}, {"ALC", 'A'},
@@ -97,6 +100,9 @@ inline const std::map<std::string, char>& chaiEsmLetters() {
     {"TYS", 'Y'}, {"YCM", 'C'}};
   return m;
 }
+#else
+;
+#endif
 
 // ESM2 and ESM-C share this part of the vocabulary.
 inline int esmId(char letter) {

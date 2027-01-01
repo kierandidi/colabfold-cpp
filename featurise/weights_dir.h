@@ -7,6 +7,7 @@
 // The old spellings (`--bundle=`, `--int8=`, `--fold-bundle=`, `--esmc-bundle=`, `--esm-bundle=`) are still read:
 // every main rewrites them first (canonicalWeightsArgs), so no parser lists them.
 #pragma once
+#include "feat_parts.h"
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -22,7 +23,9 @@
 namespace lf {
 
 // true: a float32 export (model.idx); false: af3-any-model's checkpoint (a *.bin.zst). Throws otherwise.
-inline bool isFloat32Export(const std::string& dir) {
+LF_PART_FN(0) bool isFloat32Export(const std::string& dir)
+#if LF_PART_HAS(0)
+{
   struct stat st;
   const bool idx = !stat((dir + "/model.idx").c_str(), &st);
   const bool manifest = !stat((dir + "/manifest.json").c_str(), &st);
@@ -43,6 +46,9 @@ inline bool isFloat32Export(const std::string& dir) {
                              (manifest ? std::string(" - it is a LocalFold bundle, which is no longer read") : std::string()));
   return idx;
 }
+#else
+;
+#endif
 
 // The same, exiting with the message (for a main).
 inline bool isFloat32ExportOrExit(const std::string& dir) {

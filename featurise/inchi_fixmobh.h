@@ -6,6 +6,7 @@
 // dependency. Both re-InChIfy restored components through inchi_norm.h. nativeRestoreHooks() is what restoreParsed
 // takes to run them; a fix-up case the corpora never reach throws "... is not ported", as the JavaScript does.
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <climits>
 #include <memory>
@@ -233,8 +234,10 @@ struct Cmp2mh {
 };
 constexpr int INCHI_ = 0, REVRS_ = 1;
 
-inline Cmp2mh fillOutCmp2mh(const std::vector<TiGroup>& ti, const std::vector<int>& fixedH, const std::vector<RestoreAtom>& at2,
-                            const std::vector<ValAt>& pVA, const NormCompView& rev, int chargeInChI) {
+LF_PART_FN(0) Cmp2mh fillOutCmp2mh(const std::vector<TiGroup>& ti, const std::vector<int>& fixedH, const std::vector<RestoreAtom>& at2,
+                            const std::vector<ValAt>& pVA, const NormCompView& rev, int chargeInChI)
+#if LF_PART_HAS(0)
+{
   Cmp2mh c;
   c.nNumTgInChI = (int)ti.size();
   c.nNumTgRevrs = (int)rev.tgroups.size();
@@ -326,6 +329,9 @@ inline Cmp2mh fillOutCmp2mh(const std::vector<TiGroup>& ti, const std::vector<in
   c.len_c2at = j;
   return c;
 }
+#else
+;
+#endif
 
 inline norm_detail::Atoms inpAtomsFromRestore(const std::vector<RestoreAtom>& out) {
   using NN = norm_detail::N;
@@ -394,7 +400,9 @@ inline bool isSingleComponent(const norm_detail::Atoms& at, int n) {
 // ---------------------------------------------------------------- stereoMarks (inchi-protons.js)
 struct StereoMarksFlags { std::vector<int> sbParity, pParity; };
 
-inline StereoMarksFlags stereoMarks(const ParsedComponent& comp) {
+LF_PART_FN(0) StereoMarksFlags stereoMarks(const ParsedComponent& comp)
+#if LF_PART_HAS(0)
+{
   const int n = (int)comp.atoms.size();
   StereoMarksFlags m;
   m.sbParity.assign(n, 0);
@@ -449,6 +457,9 @@ inline StereoMarksFlags stereoMarks(const ParsedComponent& comp) {
   }
   return m;
 }
+#else
+;
+#endif
 
 namespace fixmobh_detail {
 
@@ -477,9 +488,11 @@ inline bool sameRestoreAtoms(const std::vector<RestoreAtom>& a, const std::vecto
   return true;
 }
 
-inline FixedComponent fixMobileHRestoredImpl(const ParsedComponent& comp, std::vector<RestoreAtom>& at, Built& built,
+LF_PART_FN(0) FixedComponent fixMobileHRestoredImpl(const ParsedComponent& comp, std::vector<RestoreAtom>& at, Built& built,
                                              const std::vector<int>* sbParityIn,
-                                             std::vector<ReInchifyCacheEntry>* cacheOut) {
+                                             std::vector<ReInchifyCacheEntry>* cacheOut)
+#if LF_PART_HAS(0)
+{
   using NN = norm_detail::N;
   Network& net = built.net;
   auto& pVA = built.pVA;
@@ -715,6 +728,9 @@ inline FixedComponent fixMobileHRestoredImpl(const ParsedComponent& comp, std::v
   }
   return done();
 }
+#else
+;
+#endif
 
 }  // namespace fixmobh_detail
 
@@ -934,9 +950,11 @@ inline int addRemoveProtonsRestr(norm_detail::Atoms& at, int numAtoms, int& numP
   return numSuccess;
 }
 
-inline int restoreProtonsWithCache(const Parsed& parsed, std::vector<std::vector<RestoreAtom>>& restored,
+LF_PART_FN(0) int restoreProtonsWithCache(const Parsed& parsed, std::vector<std::vector<RestoreAtom>>& restored,
                                    std::vector<int>& byRevrs,
-                                   std::vector<fixmobh_detail::ReInchifyCacheEntry>* cache) {
+                                   std::vector<fixmobh_detail::ReInchifyCacheEntry>* cache)
+#if LF_PART_HAS(0)
+{
   const auto& comps = parsed.components;
   if (restored.size() < comps.size() || byRevrs.size() < comps.size()) {
     throw std::invalid_argument("inchi-fixmobh: restored or byRevrs shorter than parsed.components");
@@ -1003,6 +1021,9 @@ inline int restoreProtonsWithCache(const Parsed& parsed, std::vector<std::vector
   if (box > 0 && comps.empty()) return box;
   return 0;
 }
+#else
+;
+#endif
 
 // The /p layer on a restored structure (AddProtonAndIsoHBalanceToMobHStruct, AddRemProtonsInRestrStruct,
 // MakeProtonComponent), run for every InChI. `restored` changes in place; returns the bare protons to add.

@@ -1,5 +1,6 @@
 // Line-oriented CIF readers share the same token-based STAR loop header scanner.
 #pragma once
+#include "feat_parts.h"
 #include <cstring>
 #include <string_view>
 #include <vector>
@@ -68,7 +69,9 @@ inline void skipTextField(std::string_view text, size_t& pos) noexcept {
 }
 // If an empty loop_ header consumed a following different-category scalar tag with an inline value
 // on the same line (e.g. `loop_\n_other.a\n_chem_comp.id FOO`), rewind pos to that scalar tag.
-inline bool rewindEmptyLoopTrailingScalar(std::string_view text, const std::vector<std::string_view>& tags, size_t& pos) {
+LF_PART_FN(3) bool rewindEmptyLoopTrailingScalar(std::string_view text, const std::vector<std::string_view>& tags, size_t& pos)
+#if LF_PART_HAS(3)
+{
   if (tags.size() < 2) return false;
   auto tagCategory = [](std::string_view tag) -> std::string_view {
     const size_t d = tag.find('.');
@@ -86,9 +89,14 @@ inline bool rewindEmptyLoopTrailingScalar(std::string_view text, const std::vect
   pos = (size_t)(lastTag.data() - text.data());
   return true;
 }
+#else
+;
+#endif
 // STAR loop headers are whitespace-separated tokens, not one tag per line. Leave pos at the
 // first value, even if it follows the last tag on the same line.
-inline bool loopColumns(std::string_view text, std::string_view raw, size_t& pos, std::vector<std::string_view>& columns) {
+LF_PART_FN(5) bool loopColumns(std::string_view text, std::string_view raw, size_t& pos, std::vector<std::string_view>& columns)
+#if LF_PART_HAS(5)
+{
   const std::string_view line = trimView(raw);
   if (!ciStartsWith(line, "loop_") || (line.size() > 5 && !asciiSpace((unsigned char)line[5]))) return false;
   size_t i = (size_t)(line.data() - text.data()) + 5;
@@ -104,4 +112,7 @@ inline bool loopColumns(std::string_view text, std::string_view raw, size_t& pos
   pos = i < text.size() && text[i] == ';' && i && text[i - 1] != '\n' ? i - 1 : i;
   return true;
 }
+#else
+;
+#endif
 }  // namespace lf::cif_detail

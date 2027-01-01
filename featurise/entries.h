@@ -246,21 +246,31 @@ struct Entries {
   void m(const std::string& name, double v) { list.push_back(E('m', name, jsNumber(v))); }
   void flag(const std::string& name, bool v) { list.push_back(E('m', name, v ? "1" : "0")); }
   void text(const std::string& name, const std::string& v) { list.push_back(E('m', name, v)); }   // AF2's meta/model
-  void t(const std::string& name, const std::vector<float>& v) {
+  LF_PART_FN(7) void t(const std::string& name, const std::vector<float>& v)
+#if LF_PART_HAS(7)
+  {
     RawWords rw(v.size());
     if (!v.empty()) std::memcpy(rw.data(), v.data(), v.size() * 4);
     list.push_back(E('t', name, {}, std::move(rw)));
   }
+#else
+  ;
+#endif
   void t(const std::string& name, std::vector<float>&& v) { list.push_back(E('t', name, {}, std::move(v))); }
   void i(const std::string& name, std::vector<int>&& v) { list.push_back(E('i', name, {}, std::move(v))); }
   void tRaw(const std::string& name, RawWords&& r) { list.push_back(E('t', name, {}, std::move(r))); }
   void iRaw(const std::string& name, RawWords&& r) { list.push_back(E('i', name, {}, std::move(r))); }
   void t(const std::string& name, const std::vector<double>& v) { t(name, std::vector<float>(v.begin(), v.end())); }   // a JS number array: Float32Array.from
-  void i(const std::string& name, const std::vector<int>& v) {
+  LF_PART_FN(7) void i(const std::string& name, const std::vector<int>& v)
+#if LF_PART_HAS(7)
+  {
     RawWords rw(v.size());
     if (!v.empty()) std::memcpy(rw.data(), v.data(), v.size() * 4);
     list.push_back(E('i', name, {}, std::move(rw)));
   }
+#else
+  ;
+#endif
   void empty(const std::string& name) { list.push_back(E('t', name, {})); }   // [] -> a float32 entry of length 0
   void zeroFloat(const std::string& name, size_t n) { list.push_back(E('t', name, {}, E::ZeroWords{n})); }
   void zeroInt(const std::string& name, size_t n) { list.push_back(E('i', name, {}, E::ZeroWords{n})); }

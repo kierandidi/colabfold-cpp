@@ -325,7 +325,9 @@ inline uint64_t mix64(uint64_t x) noexcept {
   x ^= x >> 31;
   return x;
 }
-inline uint64_t hashBytes(const void* data, size_t len) noexcept {
+LF_PART_FN(6) uint64_t hashBytes(const void* data, size_t len) noexcept
+#if LF_PART_HAS(6)
+{
   const auto* p = (const uint8_t*)data;
   constexpr uint64_t K0 = 0x9e3779b97f4a7c15ULL;
   constexpr uint64_t K1 = 0xbf58476d1ce4e5b9ULL;
@@ -381,6 +383,9 @@ inline uint64_t hashBytes(const void* data, size_t len) noexcept {
   }
   return mix64(h);
 }
+#else
+;
+#endif
 inline size_t nextPow2(size_t x) noexcept {
   size_t p = 16;
   while (p < x && p <= (std::numeric_limits<size_t>::max() >> 1)) p <<= 1;
@@ -1072,10 +1077,12 @@ inline bool decodeA3mSpanNeon(const char*& p, const char* pe, int maxOut,
 #endif
 
 // Insertion-tolerant span decoder: decodes [p, pe) into (sqDst, dlDst) with maxOut bound.
-inline bool decodeA3mSpanToDst(const char* p, const char* pe, bool anyLetter, bool isQuery,
+LF_PART_FN(3) bool decodeA3mSpanToDst(const char* p, const char* pe, bool anyLetter, bool isQuery,
                                int maxOut, uint8_t* sqDst, uint8_t* dlDst, size_t baseCell,
                                std::vector<std::pair<size_t, int>>& delOverflow,
-                               int& aligned, int& insertions) {
+                               int& aligned, int& insertions)
+#if LF_PART_HAS(3)
+{
 #if LF_MSA_X86_AVX2
   if (pe - p >= 32 && maxOut - aligned >= 32 && msaHasAvx2()) {
     bool ok = false;
@@ -1209,6 +1216,9 @@ inline bool decodeA3mSpanToDst(const char* p, const char* pe, bool anyLetter, bo
   }
   return true;
 }
+#else
+;
+#endif
 
 inline bool scanFlatRecordLines(const char* data, size_t start, size_t end, bool anyLetter,
                                 bool isQuery, int expectedLen,
@@ -1278,9 +1288,11 @@ inline bool scanFlatRecordToDst(const char* data, size_t start, size_t end, bool
 }
 
 // Split [start, end) at FASTA header line boundaries ('>' after optional leading whitespace) into <= maxChunks parts.
-inline void splitFastaChunks(const char* data, size_t start, size_t end,
+LF_PART_FN(3) void splitFastaChunks(const char* data, size_t start, size_t end,
                              size_t maxChunks, size_t minChunkBytes,
-                             std::vector<size_t>& splits) {
+                             std::vector<size_t>& splits)
+#if LF_PART_HAS(3)
+{
   splits.clear();
   if (start >= end) return;
   const size_t rem = end - start;
@@ -1310,10 +1322,15 @@ inline void splitFastaChunks(const char* data, size_t start, size_t end,
   }
   splits.push_back(end);
 }
+#else
+;
+#endif
 
-inline bool parseRawChunk(const char* data, size_t cStart, size_t cEnd, bool anyLetter,
+LF_PART_FN(3) bool parseRawChunk(const char* data, size_t cStart, size_t cEnd, bool anyLetter,
                           bool firstChunk, int& expectedLen,
-                          std::vector<RawRec>& recs, std::vector<char>& arena) {
+                          std::vector<RawRec>& recs, std::vector<char>& arena)
+#if LF_PART_HAS(3)
+{
   int cur = -1;
   int curAligned = 0;
   size_t curLines = 0;
@@ -1389,8 +1406,13 @@ inline bool parseRawChunk(const char* data, size_t cStart, size_t cEnd, bool any
   }
   return finishCur();
 }
+#else
+;
+#endif
 
-inline bool tryParseA3mRaw(const std::string& text, bool anyLetter, RawA3m& out, size_t threads = 8) {
+LF_PART_FN(3) bool tryParseA3mRaw(const std::string& text, bool anyLetter, RawA3m& out, size_t threads = 8)
+#if LF_PART_HAS(3)
+{
   out.src = text.data();
   out.arena.clear();
   out.recs.clear();
@@ -1498,6 +1520,9 @@ inline bool tryParseA3mRaw(const std::string& text, bool anyLetter, RawA3m& out,
   }
   return !out.recs.empty();
 }
+#else
+;
+#endif
 
 struct FlatRecSpan {
   size_t start = 0;
@@ -1586,8 +1611,10 @@ inline void encodeRowWithSpans(char* p, const std::vector<FlatEncodeSpan>& spans
   }
 }
 
-inline bool tryParseA3mFlat(const std::string& text, bool anyLetter, FlatA3m& out, size_t threads = 8,
-                            const FlatEncodeSpec* enc = nullptr, bool* didEncode = nullptr) {
+LF_PART_FN(1) bool tryParseA3mFlat(const std::string& text, bool anyLetter, FlatA3m& out, size_t threads = 8,
+                            const FlatEncodeSpec* enc = nullptr, bool* didEncode = nullptr)
+#if LF_PART_HAS(1)
+{
   if (didEncode) *didEncode = false;
   out.seq.clear();
   out.del8.clear();
@@ -1794,6 +1821,9 @@ inline bool tryParseA3mFlat(const std::string& text, bool anyLetter, FlatA3m& ou
   if (didEncode) *didEncode = doEnc;
   return true;
 }
+#else
+;
+#endif
 
 // Build a merged multi-chain FlatA3m directly from per-chain A3M texts (skipping intermediate merged A3M serialization
 // AND intermediate per-chain FlatA3m copies by decoding every chain's spans straight into the final merged buffer).
@@ -2018,9 +2048,11 @@ inline bool buildMergedFlatA3m(const std::vector<const std::string*>& texts,
   return true;
 }
 
-inline void decodeRawSliceToDst(std::string_view sv, int expectedLen,
+LF_PART_FN(3) void decodeRawSliceToDst(std::string_view sv, int expectedLen,
                                 uint8_t* sqDst, uint8_t* dlDst, size_t baseCell,
-                                std::vector<std::pair<size_t, int>>& delOverflow) {
+                                std::vector<std::pair<size_t, int>>& delOverflow)
+#if LF_PART_HAS(3)
+{
   int aligned = 0;
   int insertions = 0;
   const size_t ovSz = delOverflow.size();
@@ -2051,6 +2083,9 @@ inline void decodeRawSliceToDst(std::string_view sv, int expectedLen,
     ++col;
   }
 }
+#else
+;
+#endif
 
 inline void copyFlatRow(const FlatA3m& src, int srcRow, int from, int w,
                         uint8_t* dstSeq, uint8_t* dstDel, size_t dstBaseCell,
@@ -2098,7 +2133,9 @@ struct A3m {
   int depth = 0, length = 0;
 };
 
-inline A3m parseA3m(const std::string& text, bool anyLetter = false) {
+LF_PART_FN(3) A3m parseA3m(const std::string& text, bool anyLetter = false)
+#if LF_PART_HAS(3)
+{
   const auto& allowedCls = anyLetter ? detail::ANY_CLS_LUT : detail::PROT_CLS_LUT;
   auto parseReference = [&]() -> A3m {
     static const std::array<uint8_t, 256> RESIDUE = [] {
@@ -2360,8 +2397,13 @@ inline A3m parseA3m(const std::string& text, bool anyLetter = false) {
   a.depth = (int)a.sequences.size();
   return a;
 }
+#else
+;
+#endif
 
-inline bool a3mQueryMatches(const std::string& text, const std::string& query, bool anyLetter = false) {
+LF_PART_FN(1) bool a3mQueryMatches(const std::string& text, const std::string& query, bool anyLetter = false)
+#if LF_PART_HAS(1)
+{
   // Fast zero-allocation streaming validation matching parseA3m(text, anyLetter) on every valid record;
   // any syntax/character/length anomaly delegates to parseA3m so error precedence and messages stay identical.
   const auto& allowedCls = anyLetter ? detail::ANY_CLS_LUT : detail::PROT_CLS_LUT;
@@ -2508,6 +2550,9 @@ inline bool a3mQueryMatches(const std::string& text, const std::string& query, b
   // Use the same ambiguity normalization as the consuming parser; RNA U must stay U.
   return firstSeq == parseA3m(">query\n" + query + "\n", anyLetter).sequences[0];
 }
+#else
+;
+#endif
 
 inline void validateA3mQuery(const std::string& text, const std::string& query, bool anyLetter = false) {
   if (!a3mQueryMatches(text, query, anyLetter))
@@ -2557,7 +2602,9 @@ inline bool packedSvLess(uint64_t pa, std::string_view sa, uint64_t pb, std::str
 }  // namespace detail
 
 // mergeRowAlignedChainA3ms: each chain's rows side by side, row k beside row k, a short one padded with gaps
-inline std::string mergeRowAlignedChainA3ms(const std::vector<std::string>& texts, bool anyLetter = false) {
+LF_PART_FN(1) std::string mergeRowAlignedChainA3ms(const std::vector<std::string>& texts, bool anyLetter = false)
+#if LF_PART_HAS(1)
+{
   if (texts.empty()) throw std::runtime_error("at least one chain A3M is required");
   const size_t nChains = texts.size();
   std::vector<detail::RawA3m> al;
@@ -2668,6 +2715,9 @@ inline std::string mergeRowAlignedChainA3ms(const std::vector<std::string>& text
   }
   return out;
 }
+#else
+;
+#endif
 
 // chains.js uniprotSpecies: AF3's ExtractSpeciesIds - `sp|ID|NAME_SPECIES` / `tr|...`, "" for anything else
 inline std::string_view uniprotSpeciesView(std::string_view description) noexcept {

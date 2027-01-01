@@ -1,3 +1,4 @@
+#include "feat_parts.h"
 // A VARIANT: a family's dialects.inc column under its own name, with named overrides - its own weights and widths
 // (read off the blob's shapes, as every family's are) and in every other respect its family's network and
 // featuriser. dialect.h derives its row; a family-keyed choice (an MSA builder, the run defaults' family) goes by
@@ -58,7 +59,9 @@ struct FamilyVariant {
   std::vector<std::pair<const char*, const char*>> set;   // dialects.inc row -> cell
 };
 
-inline const std::vector<FamilyVariant>& familyVariants() {
+LF_PART_FN(5) const std::vector<FamilyVariant>& familyVariants()
+#if LF_PART_HAS(5)
+{
   static const std::vector<FamilyVariant> v = {
       {"opendde_v2", "opendde", {{"emptyTemplateGapAll", "true"}, {"unknownMasked", "true"}, {"ccdUnknownResidue", "false"}}},
       {"openfold3", "openbind0", {{"perBlockPairLayerNorm", "true"}, {"swapTransposedBias", "true"}, {"mainMsaKeepRepeats", "true"}}},
@@ -90,3 +93,6 @@ inline const std::vector<FamilyVariant>& familyVariants() {
   };
   return v;
 }
+#else
+;
+#endif

@@ -6,6 +6,7 @@
 // Held to RDKit by LocalFold's tools/check-canon-rank.mjs, and to the JavaScript by its --native=<chem-probe> arm.
 // Included by chem.h (its Graph, parseSmiles, smallestRings and writtenNeighbourOrder), before smilesComponent.
 #pragma once
+#include "feat_parts.h"
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -120,7 +121,9 @@ inline bool moreElectroNegative(int z1, int z2) {
   return false;
 }
 
-inline void perceiveAromaticity(RMolecule& m) {
+LF_PART_FN(7) void perceiveAromaticity(RMolecule& m)
+#if LF_PART_HAS(7)
+{
   auto& atoms = m.atoms;
   auto& bonds = m.bonds;
   auto& atomBonds = m.atomBonds;
@@ -382,9 +385,14 @@ inline void perceiveAromaticity(RMolecule& m) {
     if (rix == nc) break;
   }
 }
+#else
+;
+#endif
 
 // rdkitMolecule (rdkit-view.js): RDKit's bond order, ring information and perceived aromaticity
-inline RMolecule rdkitMolecule(const Graph& g) {
+LF_PART_FN(7) RMolecule rdkitMolecule(const Graph& g)
+#if LF_PART_HAS(7)
+{
   RMolecule m;
   int n = (int)g.atoms.size();
   std::vector<int> rdOrder = rdkitBondOrder(g.bonds);
@@ -445,13 +453,18 @@ inline RMolecule rdkitMolecule(const Graph& g) {
   }
   return m;
 }
+#else
+;
+#endif
 
 // ---------------------------------------------------------------- Chirality.cpp (legacy)
 inline int twiceBondType(int type) {
   return type == SINGLE ? 2 : type == DOUBLE ? 4 : type == TRIPLE ? 6 : type == AROMATIC ? 3 : 0;
 }
 
-inline void iterateCIPRanks(const RMolecule& m, const std::vector<long long>& invars, std::vector<int>& ranks, bool seedWithInvars) {
+LF_PART_FN(6) void iterateCIPRanks(const RMolecule& m, const std::vector<long long>& invars, std::vector<int>& ranks, bool seedWithInvars)
+#if LF_PART_HAS(6)
+{
   int numAtoms = (int)m.atoms.size();
   if (numAtoms == 0) { ranks.clear(); return; }
   // Flat fixed-stride entry buffer (zero per-atom vector heap allocations, no redundant zero-fill)
@@ -620,8 +633,13 @@ inline void iterateCIPRanks(const RMolecule& m, const std::vector<long long>& in
     ++numIts;
   }
 }
+#else
+;
+#endif
 
-inline std::vector<int> assignAtomCIPRanks(const RMolecule& m) {
+LF_PART_FN(6) std::vector<int> assignAtomCIPRanks(const RMolecule& m)
+#if LF_PART_HAS(6)
+{
   std::vector<long long> invars;
   for (auto& atom : m.atoms) {
     long long num = (long long)atom.element % 128;
@@ -641,12 +659,17 @@ inline std::vector<int> assignAtomCIPRanks(const RMolecule& m) {
   iterateCIPRanks(m, invars, ranks, false);
   return ranks;
 }
+#else
+;
+#endif
 
 // (flagPossible, when given: each atom RDKit's legacy perception would mark _ChiralityPossible - a legal tetrahedral
 // centre whose neighbours' CIP ranks all differ; FindMolChiralCenters(includeUnassigned=True) - possibleStereoCentres)
 // (cipOut, when given: each atom's CIP code, 0 where none - conformerStereoCentres)
-inline void legacyStereoPerception(const Graph& g, RMolecule& m, std::vector<char>* flagPossible = nullptr,
-                                   std::vector<char>* cipOut = nullptr) {
+LF_PART_FN(6) void legacyStereoPerception(const Graph& g, RMolecule& m, std::vector<char>* flagPossible = nullptr,
+                                   std::vector<char>* cipOut = nullptr)
+#if LF_PART_HAS(6)
+{
   auto& atoms = m.atoms;
   auto& bonds = m.bonds;
   auto& atomBonds = m.atomBonds;
@@ -1005,6 +1028,9 @@ inline void legacyStereoPerception(const Graph& g, RMolecule& m, std::vector<cha
   }
   if (cipOut) { cipOut->assign(na, 0); for (int i = 0; i < na; ++i) (*cipOut)[i] = cip[i]; }
 }
+#else
+;
+#endif
 
 // possibleStereoCentres: each heavy atom of `g` (its hydrogens as counts) that RDKit's legacy stereo perception calls
 // a possible tetrahedral centre - legal, its neighbours' CIP ranks all distinct (rdkit-view.js possibleStereoCentres).
@@ -1052,7 +1078,9 @@ struct View { RMolecule m; int heavyCount = 0; };
 // molecule this way.
 // `addHs` false keeps the hydrogens as counts (the molecule MolToSmiles and the Uncharger rank); `perceive` false keeps
 // every tag as written, the molecule MolFromSmiles(sanitize=False) returns before any stereo perception.
-inline View rdkitViewOfGraph(const Graph& g, const std::vector<int>* presetTags = nullptr, bool addHs = true, bool perceive = true) {
+LF_PART_FN(0) View rdkitViewOfGraph(const Graph& g, const std::vector<int>* presetTags = nullptr, bool addHs = true, bool perceive = true)
+#if LF_PART_HAS(0)
+{
   int n = (int)g.atoms.size();
   View v;
   v.m = rdkitMolecule(g);
@@ -1148,6 +1176,9 @@ inline View rdkitViewOfGraph(const Graph& g, const std::vector<int>* presetTags 
   v.heavyCount = n;
   return v;
 }
+#else
+;
+#endif
 inline View rdkitView(const std::string& smiles) { return rdkitViewOfGraph(parseSmiles(smiles, true)); }
 
 // ---------------------------------------------------------------- new_canon.h / new_canon.cpp
@@ -1387,7 +1418,9 @@ struct HanoiRunner {
   }
 };
 
-inline std::vector<int> rankMolAtoms(const View& view) {
+LF_PART_FN(0) std::vector<int> rankMolAtoms(const View& view)
+#if LF_PART_HAS(0)
+{
   const RMolecule& m = view.m;
   const int nAts = (int)m.atoms.size();
   if (nAts == 0) return {};
@@ -1735,13 +1768,18 @@ inline std::vector<int> rankMolAtoms(const View& view) {
   for (int i = 0; i < nAts; ++i) res[mem[i]] = atoms[mem[i]].index;
   return res;
 }
+#else
+;
+#endif
 
 }  // namespace canon
 
 struct CanonRanks { std::vector<int> ranks; std::vector<std::string> heavyAtomNames; int heavyCount = 0; };
 // canonicalRankAtoms (canon-rank.js): every atom's rank over Chem.AddHs(Chem.MolFromSmiles(smiles)), and each heavy
 // atom's name SYMBOL + (rank + 1) in SMILES order
-inline CanonRanks canonicalRankAtoms(const std::string& smiles) {
+LF_PART_FN(0) CanonRanks canonicalRankAtoms(const std::string& smiles)
+#if LF_PART_HAS(0)
+{
   canon::View view = canon::rdkitView(smiles);
   CanonRanks out;
   out.ranks = canon::rankMolAtoms(view);
@@ -1755,6 +1793,9 @@ inline CanonRanks canonicalRankAtoms(const std::string& smiles) {
   }
   return out;
 }
+#else
+;
+#endif
 
 // rdkitBondOrders (rdkit-view.js): each bond 4 where RDKit's aromaticity makes it AROMATIC, else its Kekule order
 inline std::vector<int> rdkitBondOrders(const Graph& g) {

@@ -2,6 +2,7 @@
 // in the order the text gives them (JavaScript's Object.keys order for string keys, which web/job-json.js
 // relies on), numbers are doubles (JSON.parse's), strings are UTF-8.
 #pragma once
+#include "feat_parts.h"
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -143,7 +144,9 @@ class JsonReader {
     const size_t n = t.size();
     while (i < n && isWs(d[i])) ++i;
   }
-  Json value() {
+  LF_PART_FN(3) Json value()
+#if LF_PART_HAS(3)
+  {
     space();
     if (i >= t.size()) fail("Unexpected end of JSON input");
     char c = t[i];
@@ -156,7 +159,12 @@ class JsonReader {
     if (c == '-' || (c >= '0' && c <= '9')) return number();
     fail(std::string("Unexpected token ") + c);
   }
-  Json object() {
+#else
+  ;
+#endif
+  LF_PART_FN(3) Json object()
+#if LF_PART_HAS(3)
+  {
     DepthGuard guard(depth, *this);
     Json v; v.kind = Json::Object; ++i;
     const char* d = t.data();
@@ -227,7 +235,12 @@ class JsonReader {
       fail("Expected ',' or '}'");
     }
   }
-  Json array(size_t hintArrCap = 0) {
+#else
+  ;
+#endif
+  LF_PART_FN(3) Json array(size_t hintArrCap = 0)
+#if LF_PART_HAS(3)
+  {
     DepthGuard guard(depth, *this);
     Json v; v.kind = Json::Array; ++i;
     if (hintArrCap > 0) v.a.reserve(hintArrCap);
@@ -268,6 +281,9 @@ class JsonReader {
       fail("Expected ',' or ']'");
     }
   }
+#else
+  ;
+#endif
   static void utf8(std::string& out, unsigned cp) {
     char tmp[4];
     char* p = tmp;
@@ -365,7 +381,9 @@ class JsonReader {
     return n;
   }
   __attribute__((target("avx2")))
-  std::string unescapeStringAvx2(const char* d, size_t first, size_t n) {
+  LF_PART_FN(3) std::string unescapeStringAvx2(const char* d, size_t first, size_t n)
+#if LF_PART_HAS(3)
+  {
     // Upper bound on unescaped length (every JSON escape produces <= its input byte count).
     const size_t estEnd = findStringEndAvx2(d, i, n);
     std::string out;
@@ -440,6 +458,9 @@ class JsonReader {
     }
     fail("Unterminated string in JSON");
   }
+#else
+  ;
+#endif
 #endif
  public:
   // A writer also stops at a possible lone UTF-16 surrogate to re-escape it.
@@ -504,7 +525,9 @@ class JsonReader {
     }
     return n;
   }
-  std::string unescapeStringFast(const char* d, size_t first, size_t n) {
+  LF_PART_FN(3) std::string unescapeStringFast(const char* d, size_t first, size_t n)
+#if LF_PART_HAS(3)
+  {
     const size_t estEnd = findStringEndMemchr(d, i, n);
     std::string out;
     out.reserve(estEnd > first ? (estEnd - first) : 0);
@@ -559,7 +582,12 @@ class JsonReader {
     }
     fail("Unterminated string in JSON");
   }
-  std::string string() {
+#else
+  ;
+#endif
+  LF_PART_FN(3) std::string string()
+#if LF_PART_HAS(3)
+  {
     const char* d = t.data();
     const size_t n = t.size();
     if (i >= n || d[i] != '"') fail("Expected '\"' at start of JSON string");
@@ -616,7 +644,12 @@ class JsonReader {
     }
     fail("Unterminated string in JSON");
   }
-  double parseNumberValue() {
+#else
+  ;
+#endif
+  LF_PART_FN(3) double parseNumberValue()
+#if LF_PART_HAS(3)
+  {
     const char* d = t.data();
     const size_t n = t.size();
     if (i >= n) fail("Unexpected end of JSON while reading number");
@@ -705,6 +738,9 @@ class JsonReader {
     if (!std::isfinite(parsed)) fail("Non-finite number in JSON");
     return parsed;
   }
+#else
+  ;
+#endif
   Json number() {
     Json v; v.kind = Json::Number;
     v.n = parseNumberValue();

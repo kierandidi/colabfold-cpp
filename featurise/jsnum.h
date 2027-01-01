@@ -1,6 +1,7 @@
 // JavaScript's number semantics where the featuriser's output depends on them: String(number) (the
 // exporter writes every scalar entry with it), Number.parseFloat (the CCD reader), Math.round.
 #pragma once
+#include "feat_parts.h"
 #include <charconv>
 #include <cctype>
 #include <cfenv>
@@ -141,7 +142,9 @@ inline double strtodView(std::string_view sv) {
 }  // namespace jsnum_detail
 
 // ECMAScript Number::toString(10): the shortest digits that round-trip, laid out by its rules
-inline std::string jsNumber(double v) {
+LF_PART_FN(3) std::string jsNumber(double v)
+#if LF_PART_HAS(3)
+{
   if (std::isnan(v)) return "NaN";
   if (v == 0) return "0";                         // -0 too
   if (std::isinf(v)) return v < 0 ? "-Infinity" : "Infinity";
@@ -211,6 +214,9 @@ inline std::string jsNumber(double v) {
   }
   return std::string(out, pos);
 }
+#else
+;
+#endif
 
 // std::to_chars(first, last, v) for a double - the shortest digits that round-trip, written fixed or scientific,
 // whichever is shorter (fixed on a tie) - as a string. On Apple it is spelled out, for jsNumber's reason above:

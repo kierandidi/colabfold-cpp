@@ -4,6 +4,7 @@
 // _chai1_constraints); and the per-pair term as a table of a few rows and an index into it, which the CUDA and Metal
 // trunks add. Ligand constraints use the full atom IDs from the layout, as in model_features.py.
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -373,7 +374,9 @@ inline void chai1ConstraintFeatures(const ConstraintTokens& t, const std::vector
   }
 }
 // applyConstraints' checks, for a family that reads them; a family that reads neither refuses the job
-inline void checkConstraints(const std::vector<Constraint>& cs, const std::string& family, const std::string& model) {
+LF_PART_FN(2) void checkConstraints(const std::vector<Constraint>& cs, const std::string& family, const std::string& model)
+#if LF_PART_HAS(2)
+{
   if (cs.empty()) return;
   if (family != "boltz2" && family != "chai1")
     throw std::runtime_error(model + " was not trained with pocket or contact conditioning and cannot honour the job's"
@@ -388,6 +391,9 @@ inline void checkConstraints(const std::vector<Constraint>& cs, const std::strin
                                + " conditions its trunk on the constraint and takes no force");
   }
 }
+#else
+;
+#endif
 
 // ---------------------------------------------------------------- the per-pair term as a table (constraints.js)
 struct ContactTable { std::vector<float> index, table; int entries = 0; };

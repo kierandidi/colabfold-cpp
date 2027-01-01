@@ -18,6 +18,7 @@
 // 🔴 NO LIBRARY, AS search.h: curl runs as a child, eight at a time (one connection to Hugging Face is ~21 MB/s
 // from here, eight 112 - AF3's 277 MB in 2.5 s against 13.5).
 #pragma once
+#include "feat_parts.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <strings.h>
@@ -182,7 +183,9 @@ struct Lock {          // one fetch of a directory at a time
 };
 
 // one URL to one file through a `.part` (a byte range of it when `range` is given)
-inline void download(const std::string& url, const std::string& path, const std::string& range = "") {
+LF_PART_FN(0) void download(const std::string& url, const std::string& path, const std::string& range = "")
+#if LF_PART_HAS(0)
+{
   if (!search::isHttpUrl(url)) throw std::runtime_error("unsupported URL scheme: " + url);
   std::string part = path + ".part";
   std::string command = "curl -s -f -L --proto =https,http --proto-redir =https,http" + search::CURL_AGENT +
@@ -198,6 +201,9 @@ inline void download(const std::string& url, const std::string& path, const std:
   }
   if (rename(part.c_str(), path.c_str()) != 0) throw std::runtime_error("cannot rename " + part);
 }
+#else
+;
+#endif
 
 // a file's size from its headers, after any redirect (the last Content-Length curl saw)
 inline long long remoteSize(const std::string& url) {

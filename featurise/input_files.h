@@ -1,6 +1,7 @@
 // Filesystem boundary shared by the native CUDA and Metal request adapters.
 // The existing job reader stays responsible for model semantics.
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -116,7 +117,9 @@ inline void keys(const Json& j, const std::set<std::string>& allowed, const std:
   if (!j.isObject()) throw std::runtime_error(where + " must be an object");
   for (const auto& [k, v] : j.o) if (!allowed.count(k)) throw std::runtime_error(where + ": unsupported field " + k);
 }
-inline void dumpStringInto(const std::string& s, std::string& out) {
+LF_PART_FN(0) void dumpStringInto(const std::string& s, std::string& out)
+#if LF_PART_HAS(0)
+{
   out.push_back('"');
   const char* d = s.data();
   const size_t n = s.size();
@@ -147,6 +150,9 @@ inline void dumpStringInto(const std::string& s, std::string& out) {
   }
   out.push_back('"');
 }
+#else
+;
+#endif
 inline size_t estimateDumpSize(const Json& j, int depth = 0) {
   if (j.isNull()) return 4;
   if (j.kind == Json::Bool) return j.b ? 4 : 5;
@@ -333,7 +339,9 @@ inline const CentiPackedTable& centiPackedTable() {
 }  // namespace detail_num
 
 // Format a finite double into `dst` (which must hold at least 64 bytes) with byte-exact %.17g parity.
-inline size_t formatNumberToBuf(double v, char* dst, const detail_num::CentiFmtTable& tbl = detail_num::centiFmtTable()) {
+LF_PART_FN(0) size_t formatNumberToBuf(double v, char* dst, const detail_num::CentiFmtTable& tbl = detail_num::centiFmtTable())
+#if LF_PART_HAS(0)
+{
   if (v == 0.0) {
     if (std::signbit(v)) { dst[0] = '-'; dst[1] = '0'; return 2; }
     dst[0] = '0';
@@ -379,6 +387,9 @@ inline size_t formatNumberToBuf(double v, char* dst, const detail_num::CentiFmtT
 #endif
   return (size_t)std::snprintf(dst, 64, "%.17g", v);
 }
+#else
+;
+#endif
 
 inline void dumpNumberInto(double v, std::string& out) {
   char buf[64];
@@ -407,7 +418,9 @@ inline size_t dumpNumberRunInto(const std::vector<Json>& arr, size_t start, std:
   return i;
 }
 
-inline void dumpInto(const Json& j, std::string& out, bool allowParallel = false) {
+LF_PART_FN(0) void dumpInto(const Json& j, std::string& out, bool allowParallel = false)
+#if LF_PART_HAS(0)
+{
   if (j.isNull()) { out.append("null", 4); return; }
   if (j.kind == Json::Bool) { if (j.b) out.append("true", 4); else out.append("false", 5); return; }
   if (j.isNumber()) { dumpNumberInto(j.n, out); return; }
@@ -477,13 +490,18 @@ inline void dumpInto(const Json& j, std::string& out, bool allowParallel = false
   }
   out.push_back('}');
 }
+#else
+;
+#endif
 inline std::string dump(const Json& j, bool allowParallel = true) {
   std::string out;
   out.reserve(estimateDumpSize(j));
   dumpInto(j, out, allowParallel);
   return out;
 }
-inline std::string read(const fs::path& path) {
+LF_PART_FN(0) std::string read(const fs::path& path)
+#if LF_PART_HAS(0)
+{
   const std::string pstr = path.string();
   FILE* fp = std::fopen(pstr.c_str(), "rb");
   if (!fp) throw std::runtime_error("Cannot read " + pstr);
@@ -565,6 +583,9 @@ inline std::string read(const fs::path& path) {
   if (status) throw std::runtime_error("Cannot decompress " + pstr);
   return text;
 }
+#else
+;
+#endif
 inline void write(const fs::path& path, const std::string& text) {
   const std::string pstr = path.string();
   FILE* fp = std::fopen(pstr.c_str(), "wb");

@@ -16,6 +16,7 @@
 //   is preserved.
 //
 #pragma once
+#include "feat_parts.h"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -58,7 +59,9 @@ inline double kernelCos(double x, double y) {
 }
 
 // __ieee754_rem_pio2 for |x| up to 2^19 (pi/2) - a conformer's angles are nowhere near; beyond that it refuses
-inline int remPio2(double x, double* y) {
+LF_PART_FN(7) int remPio2(double x, double* y)
+#if LF_PART_HAS(7)
+{
   static constexpr int32_t npio2_hw[] = {
     0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB, 0x402921FB, 0x402C463A, 0x402F6A7A,
     0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A,
@@ -105,6 +108,9 @@ inline int remPio2(double x, double* y) {
   }
   throw std::domain_error("jsmath: an angle past 2^19 pi/2, which no conformer reaches");
 }
+#else
+;
+#endif
 
 inline double sin(double x) {
   int32_t ix = hi(x) & 0x7FFFFFFF;
@@ -119,7 +125,9 @@ inline double sin(double x) {
   }
 }
 
-inline double cos(double x) {
+LF_PART_FN(7) double cos(double x)
+#if LF_PART_HAS(7)
+{
   int32_t ix = hi(x) & 0x7FFFFFFF;
   if (ix <= 0x3FE921FB) return kernelCos(x, 0.0);
   if (ix >= 0x7FF00000) return x - x;
@@ -131,6 +139,9 @@ inline double cos(double x) {
     default: return kernelSin(y[0], y[1], 1);
   }
 }
+#else
+;
+#endif
 
 namespace detail {
 inline constexpr double pS0 = 0x1.5555555555555p-3, pS1 = -0x1.4d61203eb6f7dp-2, pS2 = 0x1.9c1550e884455p-3,
@@ -170,7 +181,9 @@ inline double asin(double x) {
   return hx > 0 ? t : -t;
 }
 
-inline double acos(double x) {
+LF_PART_FN(7) double acos(double x)
+#if LF_PART_HAS(7)
+{
   using namespace detail;
   int32_t hx = hi(x), ix = hx & 0x7FFFFFFF;
   if (ix >= 0x3FF00000) {
@@ -190,6 +203,9 @@ inline double acos(double x) {
   double r = P(z) / Q(z), w = r * s + c;
   return 2.0 * (df + w);
 }
+#else
+;
+#endif
 
 // Math.atan (fdlibm s_atan.c)
 inline double atan(double x) {

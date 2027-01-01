@@ -170,7 +170,9 @@ inline void finishResidue(TemplateResidue& r, bool arginines = true) {
 // chosenAltLocs: each residue's alternate location of highest mean occupancy (ties to the first in name order), or
 // its first (boltz's, atomworks')
 struct AltAtom { std::string key, altLoc; double occupancy; };
-inline std::map<std::string, std::string> chosenAltLocs(const std::vector<AltAtom>& atoms, bool first = false) {
+LF_PART_FN(5) std::map<std::string, std::string> chosenAltLocs(const std::vector<AltAtom>& atoms, bool first = false)
+#if LF_PART_HAS(5)
+{
   if (atoms.empty()) return {};
   if (first) {
     std::map<std::string, std::string> chosen;
@@ -195,6 +197,9 @@ inline std::map<std::string, std::string> chosenAltLocs(const std::vector<AltAto
   }
   return chosen;
 }
+#else
+;
+#endif
 
 namespace cif_detail {
 inline bool isAsciiWs(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
@@ -622,7 +627,9 @@ inline double parseFloat(std::string_view sv) {
 }
 // An optional mmCIF float: empty, "." and "?" are missing (NaN), and so is a written nan or inf, which holds no position. The
 // dictionary's own form is read whole: digits, a standard uncertainty in brackets, an exponent - 1.23(4)e2. Anything else throws.
-inline double parseCifOptionalDouble(std::string_view sv, const char* what) {
+LF_PART_FN(3) double parseCifOptionalDouble(std::string_view sv, const char* what)
+#if LF_PART_HAS(3)
+{
   sv = trimView(sv);
   if (sv.empty() || sv == "?" || sv == ".") return std::numeric_limits<double>::quiet_NaN();
   double fast = 0.0;
@@ -657,6 +664,9 @@ inline double parseCifOptionalDouble(std::string_view sv, const char* what) {
   if (word == "nan" || word == "inf" || word == "infinity") return std::numeric_limits<double>::quiet_NaN();
   throw std::runtime_error(std::string("mmCIF has invalid ") + what + ": \"" + std::string(sv) + "\"");
 }
+#else
+;
+#endif
 // Fast zero-alloc jsNumberOf matching JS Number(text) semantics (blank -> 0, exact fallback for hex/exp/etc.).
 inline double parseNumberView(std::string_view sv) {
   sv = trimView(sv);
@@ -829,7 +839,9 @@ inline size_t checkTemplateCifFastNeon(const char* p, size_t n, size_t& i, size_
 // Check the original token stream before the permissive template readers discard
 // short rows or stop at the first model. A row can span lines and a line can
 // contain multiple rows. EOF at a row boundary needs no final newline or '#'.
-inline void checkTemplateCif(std::string_view text) {
+LF_PART_FN(5) void checkTemplateCif(std::string_view text)
+#if LF_PART_HAS(5)
+{
   const size_t n = text.size();
   auto eol = [](char c) { return c == '\n' || c == '\r'; };
   auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
@@ -903,10 +915,15 @@ inline void checkTemplateCif(std::string_view text) {
   }
   endLoop();
 }
+#else
+;
+#endif
 }  // namespace cif_detail
 
 // chainResidues over shared/heads/superpose-pdb.js coordinateAtoms: a PDB's ATOM/HETATM records by fixed column
-inline TemplateStructure chainResidues(const std::string& text, const std::string* chain, const TemplatePolicy& policy = {}) {
+LF_PART_FN(5) TemplateStructure chainResidues(const std::string& text, const std::string* chain, const TemplatePolicy& policy = {})
+#if LF_PART_HAS(5)
+{
   struct A {
     std::array<double, 3> p;
     std::string_view name, resName, residue, alt;
@@ -1081,6 +1098,9 @@ inline TemplateStructure chainResidues(const std::string& text, const std::strin
   for (const auto& r : s.residues) s.sequence += r.code;
   return s;
 }
+#else
+;
+#endif
 
 // cpu/design/mpnn/pdb.js parseCIFAtoms: the first _atom_site loop's first model
 struct CifAtom {
@@ -1090,7 +1110,9 @@ struct CifAtom {
   double labelSeq, x, y, z, occupancy;
   double authSeq;  // Integer residue id, independent of the insertion code.
 };
-inline std::vector<CifAtom> parseCifAtoms(const std::string& text, bool rnaTemplate = false) {
+LF_PART_FN(5) std::vector<CifAtom> parseCifAtoms(const std::string& text, bool rnaTemplate = false)
+#if LF_PART_HAS(5)
+{
   std::vector<CifAtom> atoms;
   // RNA templates can interleave models. Keep all rows of their first model.
   bool haveFirst = false;
@@ -1287,13 +1309,18 @@ inline std::vector<CifAtom> parseCifAtoms(const std::string& text, bool rnaTempl
   }
   return atoms;
 }
+#else
+;
+#endif
 
 namespace cif_detail {
-inline void parsePolySeqLoopBody(
+LF_PART_FN(5) void parsePolySeqLoopBody(
     std::string_view text, size_t& pos, size_t limit, bool stopAtEnd,
     int ce, int cn, int cm, size_t ncols,
     std::string_view* rowBuf, std::vector<std::string_view>& rowFallback, bool useAvx2,
-    std::map<std::string, std::vector<std::pair<int, std::string>>>& out) {
+    std::map<std::string, std::vector<std::pair<int, std::string>>>& out)
+#if LF_PART_HAS(5)
+{
   struct EntitySeen {
     int maxNum = 0;
     size_t loopStartIdx = 0;
@@ -1356,6 +1383,9 @@ inline void parsePolySeqLoopBody(
     st->outVec->emplace_back(num, std::move(mon));
   }
 }
+#else
+;
+#endif
 }  // namespace cif_detail
 
 // _entity_poly_seq: an entity's whole sequence, unresolved residues included - {entity: [(num, mon_id)]}, the first
@@ -1422,7 +1452,9 @@ struct CifDocIndex {
   std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>> chainSpans;
 };
 
-inline CifDocIndex scanCifDocIndex(std::string_view tv) {
+LF_PART_FN(5) CifDocIndex scanCifDocIndex(std::string_view tv)
+#if LF_PART_HAS(5)
+{
   CifDocIndex idx;
   const size_t n = tv.size();
   const char* const d = tv.data();
@@ -1605,6 +1637,9 @@ inline CifDocIndex scanCifDocIndex(std::string_view tv) {
   }
   return idx;
 }
+#else
+;
+#endif
 
 inline std::map<std::string, std::vector<std::pair<int, std::string>>> parseCifPolySeqFromIndex(
     std::string_view tv, const CifDocIndex& idx) {
@@ -1627,10 +1662,12 @@ inline std::map<std::string, std::vector<std::pair<int, std::string>>> parseCifP
 }
 }  // namespace cif_detail
 
-inline TemplateStructure residuesFromCifWithIndex(
+LF_PART_FN(5) TemplateStructure residuesFromCifWithIndex(
     std::string_view tv, const cif_detail::CifDocIndex& idx, const std::string* chain,
     const TemplatePolicy& policy,
-    const std::map<std::string, std::vector<std::pair<int, std::string>>>* preParsedPolySeq = nullptr) {
+    const std::map<std::string, std::vector<std::pair<int, std::string>>>* preParsedPolySeq = nullptr)
+#if LF_PART_HAS(5)
+{
   auto isLabelledVal = [](double v) {
     return std::isfinite(v) && std::floor(v) == v && std::fabs(v) < INT_MAX;
   };
@@ -1982,6 +2019,9 @@ inline TemplateStructure residuesFromCifWithIndex(
   for (const auto& r : s.residues) s.sequence += r.code;
   return s;
 }
+#else
+;
+#endif
 
 inline TemplateStructure residuesFromCif(const std::string& text, const std::string* chain, const TemplatePolicy& policy = {});
 inline TemplateStructure chainResidues(const std::string& text, const std::string* chain, const TemplatePolicy& policy);
@@ -2176,8 +2216,10 @@ struct DocCacheState {
   size_t totalBytes = 0;
   uint64_t tick = 0;
 
-  std::shared_ptr<CachedDoc> getOrCreate(const std::string& text,
-                                         const std::shared_ptr<const std::string>& sharedOwner) {
+  LF_PART_FN(5) std::shared_ptr<CachedDoc> getOrCreate(const std::string& text,
+                                         const std::shared_ptr<const std::string>& sharedOwner)
+#if LF_PART_HAS(5)
+  {
     const size_t n = text.size();
     if (n > kMaxCachedDocBytes) return nullptr;
     const size_t initBytes = satAdd(sizeof(CachedDoc) + sizeof(std::string), n);
@@ -2227,6 +2269,9 @@ struct DocCacheState {
     for (const auto& t : evictedTexts) evictFileCacheText(t);
     return created;
   }
+#else
+  ;
+#endif
 
   // Account newly cached index, polySeq, structure, or alignment bytes and evict LRU docs to stay within kMaxCacheTotalBytes.
   void accountGrowth(const std::shared_ptr<CachedDoc>& doc, size_t deltaBytes) {
@@ -2333,8 +2378,10 @@ inline std::shared_ptr<const PolySeqMap> ensurePolySeq(const std::shared_ptr<Cac
   return built;
 }
 
-inline std::shared_ptr<const TemplateStructure> getOrBuildStructure(
-    const std::shared_ptr<CachedDoc>& doc, bool isCif, const std::string* chain, const TemplatePolicy& read) {
+LF_PART_FN(5) std::shared_ptr<const TemplateStructure> getOrBuildStructure(
+    const std::shared_ptr<CachedDoc>& doc, bool isCif, const std::string* chain, const TemplatePolicy& read)
+#if LF_PART_HAS(5)
+{
   const StructKey sk = makeStructKey(chain, read, isCif);
   {
     std::lock_guard<std::mutex> lk(doc->mu);
@@ -2369,6 +2416,9 @@ inline std::shared_ptr<const TemplateStructure> getOrBuildStructure(
   if (inserted) docCache().accountGrowth(doc, estimateStructureBytes(sk, *sp));
   return sp;
 }
+#else
+;
+#endif
 
 inline void cacheAlignment(const std::shared_ptr<CachedDoc>& doc, const AlignKey& ak, const CachedAlign& ca) {
   bool inserted = false;

@@ -247,7 +247,9 @@ struct TextFieldResult {
 
 // Read a CIF 1.1 semicolon-delimited text field (§17-18) whose opening column-1 ';' line `openRaw` was just consumed.
 // Advances `pos` past the closing ';' line without rewinding for trailing tokens.
-inline TextFieldResult readTextField(std::string_view text, std::string_view openRaw, size_t& pos) {
+LF_PART_FN(3) TextFieldResult readTextField(std::string_view text, std::string_view openRaw, size_t& pos)
+#if LF_PART_HAS(3)
+{
   TextFieldResult res;
   res.value.assign(openRaw.substr(1));
   if (!res.value.empty() && res.value.back() == '\r') res.value.pop_back();
@@ -271,6 +273,9 @@ inline TextFieldResult readTextField(std::string_view text, std::string_view ope
   }
   return res;
 }
+#else
+;
+#endif
 
 inline bool isCi4(const char* p, char a, char b, char c, char d) noexcept {
   return ((unsigned char)p[0] | 0x20u) == (unsigned char)a &&
@@ -327,9 +332,11 @@ inline bool isSaveFrameBoundary(const LineToken& tok) noexcept {
 // Advance pos to the start of the earliest line (at or after pos) containing a column-1 ';'
 // or an underscore that can belong to `tagPrefix` (if non-empty and starting with '_'), `loop_`,
 // `save_`, `data_`, or `global_`. Returns false (with pos = n + 1) when none remain.
-inline bool skipToStarOrSemi(std::string_view tv, size_t& pos, std::string_view tagPrefix = {},
+LF_PART_FN(3) bool skipToStarOrSemi(std::string_view tv, size_t& pos, std::string_view tagPrefix = {},
                              bool wantLoop = true, bool wantSave = true,
-                             bool wantData = false, bool wantGlobal = false) noexcept {
+                             bool wantData = false, bool wantGlobal = false) noexcept
+#if LF_PART_HAS(3)
+{
   const char* const data = tv.data();
   const size_t n = tv.size();
   while (pos < n) {
@@ -410,10 +417,15 @@ inline bool skipToStarOrSemi(std::string_view tv, size_t& pos, std::string_view 
   pos = n + 1;
   return false;
 }
+#else
+;
+#endif
 
 // Advance past a DDL2 `save_<framecode> ... save_` frame whose opening token was just consumed.
-inline void skipSaveFrame(std::string_view text, size_t& pos, size_t lineStart,
-                          std::string_view raw, size_t afterOpen) noexcept {
+LF_PART_FN(3) void skipSaveFrame(std::string_view text, size_t& pos, size_t lineStart,
+                          std::string_view raw, size_t afterOpen) noexcept
+#if LF_PART_HAS(3)
+{
   size_t cur = afterOpen;
   for (auto tok = nextLineToken(raw, cur); tok.valid; tok = nextLineToken(raw, cur)) {
     cur = tok.end;
@@ -450,6 +462,9 @@ inline void skipSaveFrame(std::string_view text, size_t& pos, size_t lineStart,
     }
   }
 }
+#else
+;
+#endif
 
 inline bool loopColumnsTrimmed(std::string_view text, std::string_view trimmed,
                                size_t& pos, std::vector<std::string_view>& columns) {
@@ -474,7 +489,9 @@ inline bool loopColumnsTrimmed(std::string_view text, std::string_view trimmed,
   return true;
 }
 
-inline bool appendRowTokens(const char* td, size_t tn, std::vector<std::string_view>& cells, bool& inBody) {
+LF_PART_FN(3) bool appendRowTokens(const char* td, size_t tn, std::vector<std::string_view>& cells, bool& inBody)
+#if LF_PART_HAS(3)
+{
   std::string_view batch[64];
   size_t cnt = 0;
   size_t i = 0;
@@ -533,12 +550,17 @@ inline bool appendRowTokens(const char* td, size_t tn, std::vector<std::string_v
   }
   return false;
 }
+#else
+;
+#endif
 
 // Single-pass line-end + token scan starting at first non-space byte `p` on a data row.
 // Advances `pos` past the terminating '\n' (or to `n + 1` at EOF) without a separate memchr pass.
 // Returns true (leaving `pos` at the terminator) if an unquoted mid-line STAR terminator is encountered.
-inline bool scanLineTokensDirect(const char* data, size_t n, size_t p, size_t& pos,
-                                 std::vector<std::string_view>& cells, bool& inBody) {
+LF_PART_FN(3) bool scanLineTokensDirect(const char* data, size_t n, size_t p, size_t& pos,
+                                 std::vector<std::string_view>& cells, bool& inBody)
+#if LF_PART_HAS(3)
+{
   std::string_view batch[64];
   size_t cnt = 0;
   for (;;) {
@@ -610,6 +632,9 @@ inline bool scanLineTokensDirect(const char* data, size_t n, size_t p, size_t& p
   }
   return false;
 }
+#else
+;
+#endif
 
 template <typename Fn>
 inline void forEachCategoryLoop(std::string_view tv, size_t startPos, std::string_view keyPrefix, Fn&& onLoop) {
@@ -940,7 +965,9 @@ inline int ccdParseGraphCharge(std::string_view q) {
   if (!ccdParseStrictDouble(q, v) || v < -99.0 || v > 99.0) return 0;
   return (int)std::trunc(v);
 }
-inline CifLoopView loopViewOf(std::string_view text, std::string_view prefix) {
+LF_PART_FN(3) CifLoopView loopViewOf(std::string_view text, std::string_view prefix)
+#if LF_PART_HAS(3)
+{
   CifLoopView loop;
   std::vector<std::pair<std::string_view, size_t>> single;
   std::vector<std::string_view> tags;
@@ -1145,6 +1172,9 @@ inline CifLoopView loopViewOf(std::string_view text, std::string_view prefix) {
   }
   return loop;
 }
+#else
+;
+#endif
 inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
   CifLoopView v = loopViewOf(text, prefix);
   CifLoop loop;
@@ -1376,7 +1406,9 @@ inline int elementNumberView(std::string_view sym) {
   }
   return 0;
 }
-inline void rejectDeclaredCcdMetalBondsWithId(const CifLoopView& metalBonds, const std::string& compId) {
+LF_PART_FN(7) void rejectDeclaredCcdMetalBondsWithId(const CifLoopView& metalBonds, const std::string& compId)
+#if LF_PART_HAS(7)
+{
   const int iCoord = metalBonds.col("pdbx_metal_coordination_flag");
   const int iPi = metalBonds.col("pdbx_metal_pi_flag");
   if (iCoord < 0 && iPi < 0) return;
@@ -1387,6 +1419,9 @@ inline void rejectDeclaredCcdMetalBondsWithId(const CifLoopView& metalBonds, con
                                compId);
   }
 }
+#else
+;
+#endif
 inline void rejectDeclaredCcdMetalBonds(const CifLoopView& metalBonds, const std::string& text) {
   if (metalBonds.col("pdbx_metal_coordination_flag") < 0 && metalBonds.col("pdbx_metal_pi_flag") < 0) return;
   rejectDeclaredCcdMetalBondsWithId(metalBonds, cifValue(text, "_chem_comp.id"));
@@ -2059,7 +2094,9 @@ inline Component parseCcdComponent(const std::string& text, bool annotated = fal
 }
 
 // several bonded components as ONE ligand chain (a glycan), one residue each
-inline Component ligandChain(const std::vector<Component>& components) {
+LF_PART_FN(2) Component ligandChain(const std::vector<Component>& components)
+#if LF_PART_HAS(2)
+{
   if (components.size() == 1) return components[0];
   Component out;
   size_t totalAtoms = 0, totalBonds = 0, totalCodeLen = 0;
@@ -2083,6 +2120,9 @@ inline Component ligandChain(const std::vector<Component>& components) {
   }
   return out;
 }
+#else
+;
+#endif
 
 // a modified residue's parent as its chain's letter, or 0
 inline char parentLetter(const std::string& parent, const std::string& kind) {
@@ -2166,13 +2206,18 @@ inline Component polymerResidue(const Component& comp, bool isTerminal, const st
 }
 
 // ccdUrl's check, then the dictionary entry: the cache, else the RCSB
-inline std::string ccdCode(const std::string& code) {
+LF_PART_FN(3) std::string ccdCode(const std::string& code)
+#if LF_PART_HAS(3)
+{
   std::string u = upper(trimWs(code));
   bool ok = !u.empty() && u.size() <= 5;
   for (char ch : u) if (!std::isalnum((unsigned char)ch)) ok = false;
   if (!ok) throw std::runtime_error(code + " is not a CCD code: expected 1-5 letters or digits");
   return u;
 }
+#else
+;
+#endif
 namespace detail {
 
 // Move-only RAII read-only mmap helper for large regular files (falls back cleanly to readFile when unavailable).
@@ -2226,7 +2271,9 @@ class MappedReadFile {
 
 }  // namespace detail
 
-inline std::string readFile(const std::string& path) {
+LF_PART_FN(5) std::string readFile(const std::string& path)
+#if LF_PART_HAS(5)
+{
   FILE* f = std::fopen(path.c_str(), "rb");
   if (!f) throw std::runtime_error("cannot read " + path);
   struct FileGuard {
@@ -2295,9 +2342,14 @@ inline std::string readFile(const std::string& path) {
   }
   return out;
 }
+#else
+;
+#endif
 // an alignment's text, its line ends '\n' (a file saved on Windows: its markers, ">101" among them, were not recognised)
 // - plain or zstd-compressed (zstd.h)
-inline std::string readAlignment(const std::string& path) {
+LF_PART_FN(3) std::string readAlignment(const std::string& path)
+#if LF_PART_HAS(3)
+{
   std::string s = readFile(path);
   if (zstd::isCompressed(s)) s = zstd::decompress(s, path.c_str());
   for (size_t at = s.find("\r\n"), to = at, from = at; at != std::string::npos;) {      // (in one pass: an alignment can be gigabytes)
@@ -2310,11 +2362,19 @@ inline std::string readAlignment(const std::string& path) {
   while (!s.empty() && s.back() == '\0') s.pop_back();
   return s;
 }
-inline std::string ccdQuote(const std::string& s) {     // a path for /bin/sh, whatever it holds
+#else
+;
+#endif
+LF_PART_FN(3) std::string ccdQuote(const std::string& s)
+#if LF_PART_HAS(3)
+{     // a path for /bin/sh, whatever it holds
   std::string out = "'";
   for (char c : s) { if (c == '\'') out += "'\\''"; else out += c; }
   return out + "'";
 }
+#else
+;
+#endif
 // where fetched components are cached: a command's --ccd-dir=<dir> (set once, at startup, before any featurisation),
 // else ~/.cache/localfold/ccd
 inline std::string& ccdCacheDir() { static std::string dir; return dir; }
@@ -2322,7 +2382,9 @@ inline void setCcdCacheDir(const std::string& dir) {
   if (dir.empty()) throw std::runtime_error("--ccd-dir= names no directory");
   ccdCacheDir() = dir;
 }
-inline std::string ccdText(const std::string& code, bool fetch = true) {
+LF_PART_FN(3) std::string ccdText(const std::string& code, bool fetch = true)
+#if LF_PART_HAS(3)
+{
   std::string u = ccdCode(code);
   std::string dir = !ccdCacheDir().empty() ? ccdCacheDir()
                     : std::string(std::getenv("HOME") ? std::getenv("HOME") : "/tmp") + "/.cache/localfold/ccd";
@@ -2348,6 +2410,9 @@ inline std::string ccdText(const std::string& code, bool fetch = true) {
   std::rename(part.c_str(), path.c_str());
   return readFile(path);
 }
+#else
+;
+#endif
 
 // A local CCD - wwPDB's components.cif, plain (mapped) or gzipped (decompressed once) - indexed by its data_ lines on
 // first use and kept for the process (a resident server reads each version of the file once). A code it lacks is refused: a run that names
@@ -2472,7 +2537,9 @@ struct CcdBlockIndex {
     count = 0;
   }
 
-  void insertOrOverwrite(const char* data, size_t size, uint64_t start, uint64_t end) {
+  LF_PART_FN(3) void insertOrOverwrite(const char* data, size_t size, uint64_t start, uint64_t end)
+#if LF_PART_HAS(3)
+  {
     size_t e = (size_t)start + 5;
     while (e < size && !ccdIsSpace((unsigned char)data[e])) ++e;
     const size_t nlen = e - ((size_t)start + 5);
@@ -2502,6 +2569,9 @@ struct CcdBlockIndex {
       idx = (idx + 1) & mask;
     }
   }
+#else
+  ;
+#endif
 
   bool find(const char* data, size_t size, std::string_view code, size_t& outStart, size_t& outEnd) const {
     if (code.empty()) return false;
@@ -2619,7 +2689,9 @@ inline __m256i ccdMatch32Avx2(const char* p, __m256i vNl, __m256i vSemi, __m256i
 }
 
 __attribute__((target("avx2")))
-inline void ccdScanChunkAvx2(const char* data, size_t size, size_t cStart, size_t cEnd, CcdChunkScan& out) {
+LF_PART_FN(3) void ccdScanChunkAvx2(const char* data, size_t size, size_t cStart, size_t cEnd, CcdChunkScan& out)
+#if LF_PART_HAS(3)
+{
   if (cStart >= cEnd) {
     out.totalParity = 0;
     return;
@@ -2685,6 +2757,9 @@ inline void ccdScanChunkAvx2(const char* data, size_t size, size_t cStart, size_
   }
   out.totalParity = parity;
 }
+#else
+;
+#endif
 #endif
 
 #if LF_CCD_NEON
@@ -2756,8 +2831,10 @@ inline void ccdScanChunkNeon(const char* data, size_t size, size_t cStart, size_
 }
 #endif
 
-inline CcdBlockIndex ccdIndexBuffer(const char* data, size_t size,
-                                    size_t forceThreads = 0, bool forceScalar = false) {
+LF_PART_FN(3) CcdBlockIndex ccdIndexBuffer(const char* data, size_t size,
+                                    size_t forceThreads = 0, bool forceScalar = false)
+#if LF_PART_HAS(3)
+{
   CcdBlockIndex index;
   if (!data || size == 0) return index;
 
@@ -2899,6 +2976,9 @@ inline CcdBlockIndex ccdIndexBuffer(const char* data, size_t size,
   if (havePrev) index.insertOrOverwrite(data, size, prevStart, (uint64_t)size);
   return index;
 }
+#else
+;
+#endif
 
 }  // namespace detail
 
@@ -2954,7 +3034,9 @@ struct CcdFile {
   size_t blockCount() const { return index.count; }
 };
 
-inline const CcdFile& ccdFile(const std::string& path) {
+LF_PART_FN(3) const CcdFile& ccdFile(const std::string& path)
+#if LF_PART_HAS(3)
+{
   static std::shared_mutex openMu;
   static std::mutex loadMu;
   static std::map<CcdFileIdentity, CcdFile> open;
@@ -3044,13 +3126,21 @@ inline const CcdFile& ccdFile(const std::string& path) {
   if (inserted && !it->second.inflated.empty()) it->second.data = it->second.inflated.data();
   return it->second;
 }
+#else
+;
+#endif
 
-inline std::string ccdFileText(const std::string& path, const std::string& code) {
+LF_PART_FN(3) std::string ccdFileText(const std::string& path, const std::string& code)
+#if LF_PART_HAS(3)
+{
   std::string u = ccdCode(code);
   const CcdFile& f = ccdFile(path);
   size_t start = 0, end = 0;
   if (!f.find(u, start, end)) throw std::runtime_error(u + " is not in the CCD " + path);
   return std::string(f.data + start, end - start);
 }
+#else
+;
+#endif
 
 }  // namespace lf

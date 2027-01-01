@@ -1,3 +1,4 @@
+#include "feat_parts.h"
 // Each family's conventions, from ONE table (dialects.inc: a convention a row, a family a column) and its variants
 // (variants.h). Everything else is derived here, by name:
 //   dialectRows()     each family's and variant's stated conventions, in the table's order
@@ -72,7 +73,9 @@ inline const std::vector<DialectRow>& dialectRows() {
 }
 
 namespace dialect_detail {
-inline size_t dialectRowIndex(std::string_view model) {
+LF_PART_FN(5) size_t dialectRowIndex(std::string_view model)
+#if LF_PART_HAS(5)
+{
   struct NameTable {
     struct Entry { std::string_view name; size_t idx = 0; uint8_t used = 0; };
     std::vector<Entry> slots;
@@ -118,6 +121,9 @@ inline size_t dialectRowIndex(std::string_view model) {
   for (const auto& r : dialectRows()) known += (known.empty() ? "" : ", ") + r.name;
   throw std::runtime_error("no AF3 dialect for model \"" + std::string(model) + "\"; known: " + known);
 }
+#else
+;
+#endif
 }  // namespace dialect_detail
 
 inline const DialectRow& dialectRow(std::string_view model) {
@@ -261,7 +267,9 @@ inline std::vector<int> listView(std::string_view v) {   // "[71, 103]"
 inline std::vector<int> list(const std::string& v) { return listView(v); }
 }  // namespace dialect_detail
 
-inline FamilyFlags familyFlagsOf(const DialectRow& r) {
+LF_PART_FN(0) FamilyFlags familyFlagsOf(const DialectRow& r)
+#if LF_PART_HAS(0)
+{
   using namespace dialect_detail;
   const RowKeyIndex idx(r);
   auto gflag = [&](std::string_view k) { return flagView(r, k, idx.get(k)); };
@@ -374,6 +382,9 @@ inline FamilyFlags familyFlagsOf(const DialectRow& r) {
   }
   return f;
 }
+#else
+;
+#endif
 
 inline const std::vector<FamilyFlags>& familyFlags() {
   static const std::vector<FamilyFlags> t = [] {

@@ -15,6 +15,7 @@
 //     --contacts-top cuts it. `#` starts a comment.
 // Residues are numbered 1.. within their chain. A residue the model atomises (a modified one) takes its first token.
 #pragma once
+#include "feat_parts.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -53,7 +54,9 @@ struct HelicoContacts {
   std::vector<std::vector<int>> sequencePositions;
 };
 
-inline std::optional<HelicoContacts> helicoContactsFromJob(const Json& job, const std::string& family) {
+LF_PART_FN(1) std::optional<HelicoContacts> helicoContactsFromJob(const Json& job, const std::string& family)
+#if LF_PART_HAS(1)
+{
   const Json* control = job.get("helicoContacts");
   if (!control) return std::nullopt;     // absent != an explicitly empty map
   if (family != "helico") throw std::runtime_error("helicoContacts is only supported by helico");
@@ -161,6 +164,9 @@ inline std::optional<HelicoContacts> helicoContactsFromJob(const Json& job, cons
   }
   return out;
 }
+#else
+;
+#endif
 
 inline std::vector<ContactPair> readContactFile(const std::string& path, const std::string& text) {
   std::vector<ContactPair> out;

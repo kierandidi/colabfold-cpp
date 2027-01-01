@@ -1,6 +1,7 @@
 // Additional admission/transport rules for explicit structural inputs only.
 // Ordinary JSON continues to use the native dialect table unchanged.
 #pragma once
+#include "feat_parts.h"
 #include <map>
 #include <string>
 namespace lf {
@@ -8,7 +9,9 @@ struct AnnotatedPolicy {
   bool polymerLinks = false, atomizeLinks = false, oneResiduePairEdge = false;
   bool singleInterResidue = false, templates = true, fixedLigandReference = false;
 };
-inline AnnotatedPolicy annotatedPolicy(std::string model) {
+LF_PART_FN(4) AnnotatedPolicy annotatedPolicy(std::string model)
+#if LF_PART_HAS(4)
+{
   if (model == "af3") model = "alphafold3";
   static const std::map<std::string, AnnotatedPolicy> policies{
     {"alphafold3", {true}}, {"intellifold2", {true}},
@@ -25,4 +28,7 @@ inline AnnotatedPolicy annotatedPolicy(std::string model) {
   const auto it = policies.find(model);
   return it == policies.end() ? AnnotatedPolicy{} : it->second;
 }
+#else
+;
+#endif
 }  // namespace lf

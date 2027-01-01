@@ -468,11 +468,16 @@ inline std::vector<std::string> splitOn(const std::string& s, char sep) {   // s
   out.push_back(s.substr(start));
   return out;
 }
-inline std::vector<std::string> splitNonEmpty(const std::string& s, char sep) {   // .split(sep).filter(Boolean)
+LF_PART_FN(3) std::vector<std::string> splitNonEmpty(const std::string& s, char sep)
+#if LF_PART_HAS(3)
+{   // .split(sep).filter(Boolean)
   std::vector<std::string> out;
   for (auto& p : splitOn(s, sep)) if (!p.empty()) out.push_back(p);
   return out;
 }
+#else
+;
+#endif
 
 inline int32_t int32Flag(const std::string& text, const char* flag) {
   int32_t value;
@@ -483,7 +488,9 @@ inline int32_t int32Flag(const std::string& text, const char* flag) {
 }
 
 // one --modify entry, CODE@position[@chain]: the position from 1, the chain from 0. One that names no residue is refused
-inline ChainModification modifySpec(const std::string& spec, const std::string& sequence) {
+LF_PART_FN(2) ChainModification modifySpec(const std::string& spec, const std::string& sequence)
+#if LF_PART_HAS(2)
+{
   const auto parts = splitOn(spec, '@'), chains = splitNonEmpty(sequence, ':');
   const double position = parts.size() > 1 ? jsNumberOf(parts[1]) : 0, chain = parts.size() > 2 ? jsNumberOf(parts[2]) : 0;
   if (!jsIsInteger(chain) || chain < 0 || chain > INT32_MAX || chain >= (double)chains.size() ||
@@ -491,6 +498,9 @@ inline ChainModification modifySpec(const std::string& spec, const std::string& 
     throw std::runtime_error("--modify=" + spec + " names no residue: CODE@<position, from 1>[@<chain number, from 0>]");
   return {(int)chain, position, parts[0]};
 }
+#else
+;
+#endif
 
 // the job's userCCD (each data_ block a component), then a built-in crosslinker bridge, then a local CCD when one is
 // named (--ccd), else the RCSB through the cache
@@ -507,7 +517,9 @@ struct ComponentSource {
   mutable bool cachedRdkit_ = false;
  public:
   explicit ComponentSource(const Args& args) : file(args.option("ccd")), annotated(args.has("annotated-topology")) {}
-  void addUserCcd(const std::string& text) {
+  LF_PART_FN(2) void addUserCcd(const std::string& text)
+#if LF_PART_HAS(2)
+  {
     {
       std::lock_guard<std::mutex> lk(resolvedMu_);
       resolvedCache_.clear();
@@ -518,7 +530,12 @@ struct ComponentSource {
       user[upper(c.code)] = std::move(c);
     }
   }
-  Component get(const std::string& code) const {
+#else
+  ;
+#endif
+  LF_PART_FN(2) Component get(const std::string& code) const
+#if LF_PART_HAS(2)
+  {
     auto type = [&](Component c) {
       if (rdkitBonds) return chem::rdkitAromatic(std::move(c));
       return c;
@@ -540,6 +557,9 @@ struct ComponentSource {
     resolvedCache_.emplace(code, resolved);
     return resolved;
   }
+#else
+  ;
+#endif
 };
 
 // what follows a --template part's "@"
@@ -722,7 +742,9 @@ inline bool flagOnly(const Args& args, const std::string& name) {
 
 // --template-slots=N, as --max-msa is read: atoi took "abc" and "0x8" for 0, and the four slots a fold reads were kept
 // of a job's eight, without a word
-inline int templateSlots(const Args& args) {
+LF_PART_FN(5) int templateSlots(const Args& args)
+#if LF_PART_HAS(5)
+{
   if (args.has("template-slots"))
     throw std::runtime_error("--template-slots expects a positive integer value (use --template-slots=<n>)");
   const int FOLD_SLOTS = 4;
@@ -733,6 +755,9 @@ inline int templateSlots(const Args& args) {
     throw std::runtime_error("--template-slots=" + raw + ": want a whole number >= 1");
   return std::max(FOLD_SLOTS, (int)asked);
 }
+#else
+;
+#endif
 
 #if LF_PART_HAS(1) || LF_PART_HAS(5)
 LF_PART_FN(5) void addTemplates(Af3Export& out, const Args& args, const Batch& batch, const FamilyFlags& D, const std::vector<std::string>& chains,
@@ -1293,7 +1318,9 @@ using ResidueNumbers = std::map<int, std::vector<int>>;
 // Model positions and authored output labels are separate. JSON bonds/templates
 // always address sequence positions; the shared adapter supplies topology-aware
 // model positions without making author-label gaps imply missing residues.
-inline ResidueNumbers residueNumbers(const Json& job, const std::string& field) {
+LF_PART_FN(2) ResidueNumbers residueNumbers(const Json& job, const std::string& field)
+#if LF_PART_HAS(2)
+{
   const Json* numbering = job.get(field);
   if (Json::absent(numbering)) return {};
   if (!numbering->isObject()) throw std::runtime_error(field + " must map chain IDs to residue numbers");
@@ -1363,10 +1390,15 @@ inline ResidueNumbers residueNumbers(const Json& job, const std::string& field) 
     if (!known.count(chainId)) throw std::runtime_error(field + ": no chain \"" + chainId + "\" in this job");
   return byAsym;
 }
+#else
+;
+#endif
 
 struct ResidueNumbering { ResidueNumbers model, output; };
 
-inline ResidueNumbering readResidueNumbering(const Json& document, const Args& args) {
+LF_PART_FN(2) ResidueNumbering readResidueNumbering(const Json& document, const Args& args)
+#if LF_PART_HAS(2)
+{
   if (document.isArray() && document.a.empty()) throw std::runtime_error("job JSON array is empty");
   const Json& job = document.isArray() ? document.a[0] : document;
   if (!job.isObject()) throw std::runtime_error("job JSON must be an object");
@@ -1374,6 +1406,9 @@ inline ResidueNumbering readResidueNumbering(const Json& document, const Args& a
     throw std::runtime_error("_bondsAreTopology is reserved for prepare-input; use its featurise-flags.json");
   return {residueNumbers(job, "modelResidueNumbering"), residueNumbers(job, "residueNumbering")};
 }
+#else
+;
+#endif
 
 inline ResidueNumbering readResidueNumbering(const Args& args) {
   if (args.option("job").empty()) return {};

@@ -38,7 +38,9 @@ struct Refusal : std::runtime_error { using std::runtime_error::runtime_error; }
 [[noreturn]] inline void refuse(const std::string& m) { throw Refusal(m); }
 
 // JavaScript's String(value) and Number(value) for a JSON value
-inline std::string jsString(const Json* v) {
+LF_PART_FN(3) std::string jsString(const Json* v)
+#if LF_PART_HAS(3)
+{
   if (v == nullptr) return "undefined";
   switch (v->kind) {
     case Json::Null: return "null";
@@ -53,6 +55,9 @@ inline std::string jsString(const Json* v) {
     default: return "[object Object]";
   }
 }
+#else
+;
+#endif
 inline double jsToNumber(const Json* v) {
   if (v == nullptr) return NAN;
   switch (v->kind) {
@@ -278,21 +283,33 @@ inline int bondRowOrder(const std::string& value) {
   return hasEq ? 2 : hasHash ? 3 : hasDollar ? 4 : hasTilde ? 0 : hasStar ? -1 : 1;
 }
 // AlphaFold 3's bond orders (folding_input.py, lowercased as it reads them) and what each is to this reader
-inline const std::map<std::string, int>& bondOrders() {
+LF_PART_FN(3) const std::map<std::string, int>& bondOrders()
+#if LF_PART_HAS(3)
+{
   static const std::map<std::string, int> m = {{"sing", 1}, {"doub", 2}, {"trip", 3}, {"quad", 4}, {"?", 0}, {".", 0},
                                                {"arom", -1}, {"delo", -1}, {"pi", -1}, {"poly", -1}};
   return m;
 }
+#else
+;
+#endif
 
 struct CommonModification { const char* code; char parent; };
-inline const std::vector<CommonModification>& commonModifications() {
+LF_PART_FN(3) const std::vector<CommonModification>& commonModifications()
+#if LF_PART_HAS(3)
+{
   static const std::vector<CommonModification> m = {{"SEP", 'S'}, {"TPO", 'T'}, {"PTR", 'Y'}, {"HYP", 'P'}, {"MLY", 'K'},
     {"M3L", 'K'}, {"ALY", 'K'}, {"KCX", 'K'}, {"CSO", 'C'}, {"CME", 'C'}, {"OCS", 'C'}, {"SNC", 'C'}, {"NEP", 'H'},
     {"AGM", 'R'}, {"PCA", 'E'}};
   return m;
 }
+#else
+;
+#endif
 // shared/af3/featurise/ccd-component.js userCcdCodes: each data_ block's `_chem_comp.id`, upper-cased
-inline std::vector<std::string> userCcdCodes(const std::string& text) {
+LF_PART_FN(3) std::vector<std::string> userCcdCodes(const std::string& text)
+#if LF_PART_HAS(3)
+{
   std::vector<std::string> out;
   for (const auto& block : splitCifDataBlocks(text)) {
     std::string code = upper(stripQuotes(cifValue(block, "_chem_comp.id")));
@@ -300,6 +317,9 @@ inline std::vector<std::string> userCcdCodes(const std::string& text) {
   }
   return out;
 }
+#else
+;
+#endif
 inline bool ccdShaped(const std::string& code) {
   if (code.empty() || code.size() > 5) return false;
   for (char c : code) if (!std::isalnum((unsigned char)c) || std::islower((unsigned char)c)) return false;
@@ -336,9 +356,11 @@ inline ProteinContext readProteinContext(const Json& context, const std::vector<
   }
   return full;
 }
-inline std::optional<std::string> modificationProblem(const Modification& m, const std::string& sequence,
+LF_PART_FN(3) std::optional<std::string> modificationProblem(const Modification& m, const std::string& sequence,
                                                      const std::vector<std::string>& userCodes = {},
-                                                     const std::string& kind = "protein") {
+                                                     const std::string& kind = "protein")
+#if LF_PART_HAS(3)
+{
   std::string code = upper(trimWs(m.code));
   if (kind == "rna" || kind == "dna")
     for (auto& known : commonModifications())
@@ -355,6 +377,9 @@ inline std::optional<std::string> modificationProblem(const Modification& m, con
       return code + " modifies " + std::string(1, known.parent) + ", but position " + jsNumber(m.position) + " is " + std::string(1, parent);
   return std::nullopt;
 }
+#else
+;
+#endif
 // a SMILES ligand's heavy-atom count, or a refusal in the parser's words (set by the SMILES module)
 inline int SMILES_ATOM_COUNT(const std::string& smiles) { return (int)chem::parseSmiles(smiles).atoms.size(); }
 inline constexpr int MAX_ENTITY_COPIES = 10000;
@@ -525,7 +550,9 @@ inline std::string asymChainLabel(size_t a) {
   std::reverse(s.begin(), s.end());
   return s;
 }
-inline std::vector<std::string> chainIdsByAsym(const Expanded& x) {
+LF_PART_FN(2) std::vector<std::string> chainIdsByAsym(const Expanded& x)
+#if LF_PART_HAS(2)
+{
   std::vector<std::string> ids = x.polymerIds;
   ids.insert(ids.end(), x.ligandIds.begin(), x.ligandIds.end());
   std::unordered_set<std::string> used;
@@ -540,10 +567,15 @@ inline std::vector<std::string> chainIdsByAsym(const Expanded& x) {
     }
   return ids;
 }
+#else
+;
+#endif
 // ...and a chain the command line appends to a job (--ligands, --smiles) the same way, after the job's own: labelled by
 // its position it could take a job chain's id, and was written into that chain. No ids (no job): every chain is
 // labelled by its position, which then collides with nothing
-inline void appendChainIds(std::vector<std::string>& ids, size_t count) {
+LF_PART_FN(2) void appendChainIds(std::vector<std::string>& ids, size_t count)
+#if LF_PART_HAS(2)
+{
   if (ids.empty()) return;
   std::unordered_set<std::string> used;
   used.reserve(ids.size() + count);
@@ -556,6 +588,9 @@ inline void appendChainIds(std::vector<std::string>& ids, size_t count) {
     ids.push_back(std::move(l));
   }
 }
+#else
+;
+#endif
 LF_PART_FN(7) Expanded expandEntities(const std::vector<Entity>& entities)
 #if LF_PART_HAS(7)
 {
@@ -759,7 +794,9 @@ inline bool implicitBackboneLink(const std::string& kind, char letterA, char let
 // Typed bonds must not silently become ordinary covalent edges in any native
 // entrypoint. Orders are publication metadata; model features retain their
 // existing per-family bond encoding.
-inline void validateTypedBonds(const Json& job) {
+LF_PART_FN(7) void validateTypedBonds(const Json& job)
+#if LF_PART_HAS(7)
+{
   const auto* pairs = job.get("bondedAtomPairs");
   if (!Json::absent(pairs) && !pairs->isArray()) refuse("bondedAtomPairs must be a list");
   const size_t count = Json::absent(pairs) ? 0 : pairs->a.size();
@@ -783,6 +820,9 @@ inline void validateTypedBonds(const Json& job) {
     }
   }
 }
+#else
+;
+#endif
 
 inline std::string resolveJobPath(const std::string& rawPath, const std::string& baseDir, const std::string& where, const char* field) {
   namespace fs = std::filesystem;

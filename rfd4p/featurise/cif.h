@@ -11,6 +11,7 @@
 // plausible is the worst kind: a mis-parsed occupancy or a dropped annotation reaches the model as
 // a number rather than as an error.
 #pragma once
+#include "../../featurise/feat_parts.h"
 #include <cerrno>
 #include <charconv>
 #include <climits>
@@ -166,7 +167,9 @@ using Block = std::map<string, std::map<string, vector<string>>>;
 
 // Fold at the text boundary. Keep the existing spelling of keys shared with BinaryCIF,
 // the raw structure builder, the CCD reader and the case-sensitive annotation registry.
-inline string dataName(const string& name) {
+LF_PART_FN(0) string dataName(const string& name)
+#if LF_PART_HAS(0)
+{
   static const auto canonical = [] {
     std::map<string, string> keys;
     auto add = [&](const string& key) { keys[asciiLower(key)] = key; };
@@ -186,6 +189,9 @@ inline string dataName(const string& name) {
   const auto it = canonical.find(lower);
   return it == canonical.end() ? lower : it->second;
 }
+#else
+;
+#endif
 
 inline Block parseBlockFromTokens(vector<Token> tokens) {
   // Validate the original tokens before moving strings out, even if an incomplete loop consumed a header as a value.
@@ -278,7 +284,9 @@ inline Block parseBlockFromTokens(vector<Token> tokens) {
 }
 
 // Single-pass streaming block parser: zero intermediate vector<Token> and zero per-cell std::map lookups.
-inline Block parseBlock(const string& text, bool strict = false) {
+LF_PART_FN(0) Block parseBlock(const string& text, bool strict = false)
+#if LF_PART_HAS(0)
+{
   Block block;
   const size_t n = text.size();
   const char* data = text.data();
@@ -558,6 +566,9 @@ inline Block parseBlock(const string& text, bool strict = false) {
   if (strict && blocks != 1) throw std::runtime_error("Folding input must contain exactly one CIF data block");
   return block;
 }
+#else
+;
+#endif
 
 // `.`, `?` and the empty string are mmCIF's "not given", and each kind has its own fallback.
 inline bool unset(const string& s) { return s.empty() || s == "." || s == "?"; }
@@ -786,7 +797,9 @@ inline const std::unordered_map<string, StdAromaticSet>& staticStdAromaticByRes(
   return tbl;
 }
 
-inline void deriveChemistry(AtomSite& a, const Block& block) {
+LF_PART_FN(0) void deriveChemistry(AtomSite& a, const Block& block)
+#if LF_PART_HAS(0)
+{
   auto table = [&](const char* cat, const char* col) -> const vector<string>* {
     auto c = block.find(cat);
     if (c == block.end()) return nullptr;
@@ -1012,6 +1025,9 @@ inline void deriveChemistry(AtomSite& a, const Block& block) {
     if (!a.isPolymer[k]) a.resId[k] = a.authSeqId[k];
   }
 }
+#else
+;
+#endif
 
 
 
@@ -1023,7 +1039,9 @@ inline void requireCoordinates(const Block& block) {
   }
 }
 
-inline AtomSite readAtomSite(const Block& block) {
+LF_PART_FN(0) AtomSite readAtomSite(const Block& block)
+#if LF_PART_HAS(0)
+{
   auto cat = block.find("atom_site");
   if (cat == block.end()) {
     fprintf(stderr, "this mmCIF has no _atom_site loop\n");
@@ -1173,6 +1191,9 @@ inline AtomSite readAtomSite(const Block& block) {
   a.selected = std::move(selected);
   return a;
 }
+#else
+;
+#endif
 
 /**
  * The annotation columns, typed. A structure that carries its job carries it HERE - the

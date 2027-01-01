@@ -3629,7 +3629,9 @@ inline int af2ExtraLimit(const Args& args) {
   return (int)v;
 }
 
-inline std::vector<std::string> af2TemplateSpecs(const Args& args) {
+LF_PART_FN(0) std::vector<std::string> af2TemplateSpecs(const Args& args)
+#if LF_PART_HAS(0)
+{
   std::string text;
   // af2-featurise also calls this exporter directly, without the standalone CLI's duplicate-flag check.
   const std::string prefix = "--template=";
@@ -3646,6 +3648,9 @@ inline std::vector<std::string> af2TemplateSpecs(const Args& args) {
   if (specs.size() > AF2_MAX_TEMPLATES) throw std::runtime_error("AlphaFold 2 takes at most four template slots");
   return specs;
 }
+#else
+;
+#endif
 
 LF_PART_FN(4) Af2Export exportAf2(const Args& args)
 #if LF_PART_HAS(4)
